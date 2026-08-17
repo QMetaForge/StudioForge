@@ -15,6 +15,7 @@ is one flag, nothing else changes.
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import shutil
 import subprocess
@@ -22,6 +23,8 @@ import textwrap
 import threading
 import time
 from pathlib import Path
+
+from .context import current_model
 
 
 class BaseLLM:
@@ -43,7 +46,7 @@ class ClaudeAPILLM(BaseLLM):
 
     def complete(self, system: str, prompt: str) -> str:
         response = self.client.messages.create(
-            model=self.MODEL,
+            model=current_model.get() or self.MODEL,
             max_tokens=self.max_tokens,
             system=system,
             messages=[{"role": "user", "content": prompt}],
@@ -79,20 +82,57 @@ class ClaudeCodeLLM(BaseLLM):
         # visualizers watching that workspace (Pixel Agents) see the agents
         self.cwd = str(cwd) if cwd else None
         self.usage = {"calls": 0, "retries": 0}
+        # on_progress(partial_text) — called (throttled) while the model
+        # generates; wired by the runner to emit agent.thinking events
+        self.on_progress = None
+        self.progress_interval = 2.0
 
     def _attempt(self, system: str, prompt: str) -> "tuple[int, str, str]":
-        cmd = ["claude", "-p", "--output-format", "text",
-               "--append-system-prompt", system]
-        if self.model:
-            cmd += ["--model", self.model]
+        cmd = ["claude", "-p", "--output-format", "stream-json", "--verbose",
+               "--include-partial-messages", "--append-system-prompt", system]
+        model = current_model.get() or self.model
+        if model:
+            cmd += ["--model", model]
         if self.allowed_tools:
             cmd += ["--allowedTools", ",".join(self.allowed_tools)]
         else:
             cmd += ["--tools", ""]  # pure generation: no tool loop
         with self._semaphore:
-            result = subprocess.run(cmd, input=prompt, capture_output=True,
-                                    text=True, timeout=self.timeout, cwd=self.cwd)
-        return result.returncode, result.stdout.strip(), result.stderr
+            proc = subprocess.Popen(cmd, stdin=subprocess.PIPE,
+                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                    text=True, cwd=self.cwd)
+            try:
+                proc.stdin.write(prompt)
+                proc.stdin.close()
+            except BrokenPipeError:
+                pass
+            chunks, result_text, last_emit = [], None, 0.0
+            deadline = time.time() + self.timeout
+            for line in proc.stdout:
+                if time.time() > deadline:
+                    proc.kill()
+                    return 1, "", "timeout"
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    obj = json.loads(line)
+                except ValueError:
+                    continue
+                if obj.get("type") == "stream_event":
+                    delta = obj.get("event", {}).get("delta", {})
+                    if delta.get("type") == "text_delta":
+                        chunks.append(delta.get("text", ""))
+                        now = time.time()
+                        if self.on_progress and now - last_emit > self.progress_interval:
+                            last_emit = now
+                            self.on_progress("".join(chunks))
+                elif obj.get("type") == "result":
+                    result_text = obj.get("result")
+            proc.wait(timeout=30)
+            err = proc.stderr.read()
+        final = (result_text if result_text is not None else "".join(chunks)).strip()
+        return proc.returncode, final, err
 
     @staticmethod
     def _is_bogus(out: str) -> bool:
@@ -172,9 +212,10 @@ class LoggingLLM(BaseLLM):
     """Wraps any backend: timings to console + <project>/logs/run.log,
     full system/prompt/response of every call to <project>/logs/calls/NNNN.md."""
 
-    def __init__(self, inner: BaseLLM, log_root: Path):
+    def __init__(self, inner: BaseLLM, log_root: Path, quiet: bool = False):
         self.inner = inner
         self.name = inner.name
+        self.quiet = quiet          # True: file only, no console prints
         self.log_root = Path(log_root)
         (self.log_root / "calls").mkdir(parents=True, exist_ok=True)
         self._n = 0
@@ -186,7 +227,8 @@ class LoggingLLM(BaseLLM):
 
     def _log(self, line: str) -> None:
         msg = f"[{time.strftime('%H:%M:%S')}] {line}"
-        print(msg, flush=True)
+        if not self.quiet:
+            print(msg, flush=True)
         with self._lock, (self.log_root / "run.log").open("a") as f:
             f.write(msg + "\n")
 

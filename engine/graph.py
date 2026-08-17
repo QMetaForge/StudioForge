@@ -22,6 +22,7 @@ import json
 import subprocess
 
 from .agent import Agent
+from .context import current_agent, current_model, current_pipeline
 from .artifacts import ArtifactStore
 from .events import EventBus
 from .llm import BaseLLM
@@ -52,7 +53,8 @@ class StudioState(TypedDict):
 class GraphBuilder:
     def __init__(self, scenario: Scenario, store: ArtifactStore, llm: BaseLLM,
                  prompts_dir: Path, bus: EventBus, project_id: str,
-                 workspace_root: "Path | None" = None, skip_verify: bool = False):
+                 workspace_root: "Path | None" = None, skip_verify: bool = False,
+                 models: "dict | None" = None):
         self.scenario = scenario
         self.store = store
         self.llm = llm
@@ -62,6 +64,7 @@ class GraphBuilder:
         self.workspace_root = (Path(workspace_root) if workspace_root
                                else store.root / "workspace").resolve()
         self.skip_verify = skip_verify
+        self.models = models or {}          # {"default": id|None, "roles": {role: id}}
         self._agents: "dict[str, Agent]" = {}
         self._spawned: "set[str]" = set()
         # revision notes survive process restarts (resume mid review/verify loop)
@@ -81,6 +84,9 @@ class GraphBuilder:
         return self.store.read(node.name, node.output)
 
     # -- helpers ---------------------------------------------------------------
+
+    def _model_for(self, role: str) -> str:
+        return self.models.get("roles", {}).get(role) or self.models.get("default") or ""
 
     def _agent(self, role: str) -> Agent:
         if role not in self._agents:
@@ -109,6 +115,8 @@ class GraphBuilder:
 
     def _make_produce(self, node: Node):
         def produce(state: StudioState) -> dict:
+            current_agent.set(node.agent); current_pipeline.set(node.name)
+            current_model.set(self._model_for(node.agent))
             iteration = state["iters"].get(node.name, 0) + 1
             self._spawn(node, node.agent)
             self._emit("agent.started", node)
@@ -139,6 +147,8 @@ class GraphBuilder:
     def _make_review(self, node: Node):
         def review(state: StudioState) -> dict:
             reviewer_role = node.review["agent"]
+            current_agent.set(reviewer_role); current_pipeline.set(node.name)
+            current_model.set(self._model_for(reviewer_role))
             self._spawn(node, reviewer_role)
             self._emit("review.started", node, agent_id=reviewer_role,
                        artifact=f"{node.name}/{node.output}")

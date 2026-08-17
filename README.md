@@ -151,6 +151,23 @@ open ~/git/chromadrop/graphify-out/graph.html
 .venv/bin/graphify explain "Chromadrop" --graph ~/git/chromadrop/graphify-out/graph.json
 ```
 
+## Модели: enum-алиасы + per-role
+
+Алиасы `fable | opus | sonnet | haiku` (engine/models.py; полные `claude-*` id
+проходят насквозь). Задание — в project.yaml:
+
+```yaml
+models:
+  default: opus
+  roles:
+    critic: haiku            # ревью дешёвой быстрой моделью
+    game_developer: fable    # самое сложное — самой сильной
+```
+
+CLI `--model sonnet` перекрывает `models.default`. Работает в обоих backend'ах:
+claude-code (`--model` у headless-сессии) и api (model в запросе SDK). Механика:
+per-role модель кладётся в contextvar перед вызовом агента.
+
 ## Мультяшный офис
 
 Два варианта:
@@ -167,6 +184,19 @@ Protocol: комнаты = пайплайны, агенты-эмодзи ход�
   --port 8765 --viewer
 open "http://127.0.0.1:8766/office.html?ws=ws://127.0.0.1:8765"
 # replay всей истории + live; работает и во время прогона, и после
+```
+
+**1b. Next.js-визуализатор** (`viewer-next/`) — та же симуляция, нормальная
+архитектура: `lib/protocol.ts` (контракт событий) / `lib/sim.ts` (мир в world
+units, без DOM) / `components/OfficeCanvas.tsx` (Canvas2D-рендерер за
+интерфейсом `IRenderer` — three.js подключается новым классом) /
+`AgentSidebar` — живой список агентов **со стримом их «мыслей»** (частичный
+вывод модели через throttled `agent.thinking` события из stream-json
+headless-сессий) / `EventTicker`.
+
+```bash
+cd viewer-next && npm install && npm run dev
+open "http://127.0.0.1:3000/?ws=ws://127.0.0.1:8765"   # мост должен быть поднят
 ```
 
 **2. Pixel Agents (пиксель-арт, сторонний).** Наши субагенты — это headless
@@ -196,6 +226,8 @@ cd ~/git/chromadrop && npx pixel-agents
 | `--model M` | модель для claude-code (`claude --model`) |
 | `--allow-tools PAT` | allowlist инструментов headless-сессий, напр. `'mcp__higgsfield__*'`; повторяемый |
 | `--resume approve\|reject` | ручное решение по ожидающему гейту/эскалации |
+| `--verbose` | поток событий в консоль вместо мини-статуса TUI |
+| `--watch` | автоподъём event-моста + офис-визуализатора (порт 8765/8766) |
 | `--yes` | автопилот: продолжить, все гейты/эскалации approve, до финала |
 | `--no-verify` | пропустить build/test-петли |
 | `--no-knowledge` | не индексировать graphify |

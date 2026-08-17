@@ -45,3 +45,10 @@ tech:
 budgets:
   review_iterations: 2
   build_fix_iterations: 3
+
+models:                 # алиасы: fable | opus | sonnet | haiku, или полный claude-* id
+  default: opus         # кем работают все роли по умолчанию
+  roles:
+    critic: haiku       # ревью — быстрой дешёвой моделью
+    game_developer: fable   # самое сложное — самой сильной
+    landing_developer: sonnet

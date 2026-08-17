@@ -40,7 +40,9 @@ def main() -> None:
     ap.add_argument("--llm", default="auto",
                     choices=["auto", "stub", "api", "claude-code", "codex"],
                     help="auto: claude-code CLI (подписка) -> api (токен) -> stub")
-    ap.add_argument("--model", help="model override for claude-code backend")
+    ap.add_argument("--model",
+                    help="модель по умолчанию: алиас (fable|opus|sonnet|haiku) "
+                         "или полный claude-* id; приоритет над models.default из project.yaml")
     ap.add_argument("--allow-tools", action="append", default=[],
                     help="claude-code tool allowlist, напр. 'mcp__higgsfield__*' (можно несколько раз)")
     ap.add_argument("--stub", action="store_true", help="alias for --llm stub")
@@ -52,6 +54,10 @@ def main() -> None:
                     help="skip graphify indexing on approved artifacts")
     ap.add_argument("--no-verify", action="store_true",
                     help="skip verify (build/test) steps — e.g. for stub runs")
+    ap.add_argument("--verbose", action="store_true",
+                    help="поток событий в консоль вместо мини-статуса")
+    ap.add_argument("--watch", action="store_true",
+                    help="автоматически поднять event-мост + офис-визуализатор")
     args = ap.parse_args()
 
     spec = {}
@@ -74,19 +80,72 @@ def main() -> None:
 
     scenario = load_scenario(args.scenario)
     store = ArtifactStore(out / "artifacts")
+
+    # model config: project.yaml models.{default,roles} + CLI --model override
+    from engine.models import resolve_model
+    models_spec = spec.get("models", {}) or {}
+    models = {
+        "default": resolve_model(args.model or models_spec.get("default")),
+        "roles": {role: resolve_model(m)
+                  for role, m in (models_spec.get("roles") or {}).items()},
+    }
+
     backend = "stub" if args.stub else args.llm
     kwargs = {}
     if backend in ("auto", "claude-code"):
         # cwd=project home: subagent sessions belong to the project workspace,
         # so `npx pixel-agents` started there sees them as characters
-        kwargs = {"model": args.model, "allowed_tools": args.allow_tools, "cwd": out}
-    from engine.llm import LoggingLLM
-    llm = LoggingLLM(make_llm(backend, **kwargs), out / "logs")
+        kwargs = {"model": models["default"], "allowed_tools": args.allow_tools, "cwd": out}
+    import socket
+    import sys
+
+    quiet_tui = sys.stdout.isatty() and not args.verbose
+    from engine.llm import ClaudeCodeLLM, LoggingLLM
+    llm = LoggingLLM(make_llm(backend, **kwargs), out / "logs", quiet=quiet_tui)
+
+    # --watch: bridge + office viewer, reuse if already running
+    ws_port = 8765
+    viewer_url = f"http://127.0.0.1:{ws_port + 1}/office.html?ws=ws://127.0.0.1:{ws_port}"
+    if args.watch:
+        with socket.socket() as s:
+            port_busy = s.connect_ex(("127.0.0.1", ws_port)) == 0
+        if not port_busy:
+            subprocess.Popen(
+                [sys.executable, "-m", "engine.ws_bridge", "--log",
+                 str(out / "events.jsonl"), "--port", str(ws_port), "--viewer"],
+                cwd=ROOT, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+    hints = [
+        f"логи:    tail -f {out / 'logs' / 'run.log'}",
+        f"вызовы:  ls {out / 'logs' / 'calls'}/",
+        f"офис:    {viewer_url}" + ("" if args.watch else
+            f"   (поднять: --watch, или .venv/bin/python -m engine.ws_bridge --log {out / 'events.jsonl'} --port {ws_port} --viewer)"),
+        f"pixel:   cd {out} && npx pixel-agents",
+        f"resume:  та же команда; ручной гейт: --resume approve|reject; автопилот: --yes",
+    ]
+    print(f"🏭 project {args.project} | home {out} | thread {args.thread} | llm {llm.name}")
+    for h in hints:
+        print("   " + h)
+    print()
 
     bus = EventBus()
-    bus.subscribe(console_sink)
+    if quiet_tui:
+        from engine.status import StatusDisplay
+        status = StatusDisplay(args.project, args.thread, hints)
+        bus.subscribe(status.on_event)
+    else:
+        bus.subscribe(console_sink)
     bus.subscribe(JsonlSink(out / "events.jsonl"))
     bus.subscribe(TextLogSink(out / "logs" / "run.log"))
+
+    # stream "what the agent is thinking" from headless sessions into the bus
+    inner = llm.inner
+    if isinstance(inner, ClaudeCodeLLM):
+        from engine.context import current_agent, current_pipeline
+        inner.on_progress = lambda text: bus.emit(
+            "agent.thinking", project_id=args.project, scenario_id=scenario.name,
+            pipeline_id=current_pipeline.get(), agent_id=current_agent.get(),
+            text=text[-400:])
     knowledge = None
     if not args.no_knowledge:
         knowledge = KnowledgeService(out, bus, project_id=args.project)
@@ -94,7 +153,7 @@ def main() -> None:
 
     builder = GraphBuilder(scenario, store, llm, ROOT / "prompts", bus, args.project,
                            workspace_root=out / "workspace",
-                           skip_verify=args.no_verify)
+                           skip_verify=args.no_verify, models=models)
     conn = sqlite3.connect(out / "checkpoints.sqlite", check_same_thread=False)
     app = builder.build().compile(checkpointer=SqliteSaver(conn))
     config = {"configurable": {"thread_id": args.thread}}
