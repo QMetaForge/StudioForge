@@ -36,6 +36,26 @@ scenario.yaml ─► LangGraph (parent graph)
 | `run_graph.py` | CLI: запуск / resume по `thread_id` |
 | `run.py` | Легаси-раннер без LangGraph (оставлен для сравнения) |
 
+## LLM backends: подписка сейчас, токен потом
+
+`--llm auto|claude-code|codex|api|stub` (auto: claude-code CLI → api → stub):
+
+| Backend | Чем платишь | Как работает |
+|---|---|---|
+| `claude-code` | подписка Claude (Pro/Max) | каждый агент = headless-сессия `claude -p`; наследует твои MCP-серверы; `--allow-tools 'mcp__higgsfield__*'` даёт субагенту реальные инструменты |
+| `codex` | подписка Codex | headless `codex exec` на вызов |
+| `api` | API-токен (за токены) | anthropic SDK, `claude-opus-5`; «воткнул ANTHROPIC_API_KEY — работает то же самое» |
+| `stub` | ничего | офлайн, детерминированный |
+
+Интерфейс один (`BaseLLM.complete`), так что миграция подписка → API — один флаг.
+Пример субагента с MCP-доступом (медиа-генерация через higgsfield):
+
+```bash
+.venv/bin/python run_graph.py scenarios/product_studio.yaml \
+  --llm claude-code --allow-tools 'mcp__higgsfield__*' \
+  --project-file project.yaml --run-dir artifacts/real --thread run1
+```
+
 ## Запуск
 
 ```bash

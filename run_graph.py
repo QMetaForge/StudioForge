@@ -34,7 +34,13 @@ def main() -> None:
     ap.add_argument("--run-dir", type=Path, default=ROOT / "artifacts" / "default")
     ap.add_argument("--project", default="project-1")
     ap.add_argument("--thread", default="run-1")
-    ap.add_argument("--stub", action="store_true")
+    ap.add_argument("--llm", default="auto",
+                    choices=["auto", "stub", "api", "claude-code", "codex"],
+                    help="auto: claude-code CLI (подписка) -> api (токен) -> stub")
+    ap.add_argument("--model", help="model override for claude-code backend")
+    ap.add_argument("--allow-tools", action="append", default=[],
+                    help="claude-code tool allowlist, напр. 'mcp__higgsfield__*' (можно несколько раз)")
+    ap.add_argument("--stub", action="store_true", help="alias for --llm stub")
     ap.add_argument("--resume", choices=["approve", "reject"],
                     help="resume a run stopped on interrupt (human gate / escalation)")
     ap.add_argument("--no-knowledge", action="store_true",
@@ -53,7 +59,11 @@ def main() -> None:
 
     scenario = load_scenario(args.scenario)
     store = ArtifactStore(args.run_dir)
-    llm = make_llm(stub=args.stub)
+    backend = "stub" if args.stub else args.llm
+    kwargs = {}
+    if backend in ("auto", "claude-code"):
+        kwargs = {"model": args.model, "allowed_tools": args.allow_tools}
+    llm = make_llm(backend, **kwargs)
 
     bus = EventBus()
     bus.subscribe(console_sink)

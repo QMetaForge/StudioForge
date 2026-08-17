@@ -21,7 +21,7 @@ def main() -> None:
     args = ap.parse_args()
 
     scenario = load_scenario(args.scenario)
-    llm = make_llm(stub=args.stub)
+    llm = make_llm("stub" if args.stub else "auto")
     store = ArtifactStore(args.run_dir)
     print(f"Scenario '{scenario.name}', order: {' -> '.join(scenario.order)}")
     Runner(scenario, store, llm, ROOT / "prompts", args.brief,
