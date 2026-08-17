@@ -1,4 +1,8 @@
-scenario: game_studio
+scenario: concept_docs
+description: >
+  Быстрый и дешёвый прогон «только документы»: vision -> game design ->
+  визуальный стиль -> техархитектура -> позиционирование. Без кода, медиа
+  и упаковки — для проверки концепции перед полным конвейером.
 
 # Each pipeline node: agent (prompts/<agent>.md), task, depends_on,
 # optional review loop (bounded!) and optional human gate.

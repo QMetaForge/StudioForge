@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run a scenario: python3 run.py scenarios/game_studio.yaml --brief "..." [--stub] [--yes]"""
+"""Run a scenario: python3 run.py scenarios/concept_docs.yaml --brief "..." [--stub] [--yes]"""
 import argparse
 from pathlib import Path
 

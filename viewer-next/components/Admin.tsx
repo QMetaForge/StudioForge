@@ -159,7 +159,7 @@ export function ProjectAdmin({ p, onChanged }: { p: ProjectStatus; onChanged: ()
 }
 
 export function NewProjectModal({ onClose, onCreated }: { onClose: () => void; onCreated: () => void }) {
-  const [scenarios, setScenarios] = useState<string[]>([]);
+  const [scenarios, setScenarios] = useState<Array<{ name: string; description: string }>>([]);
   const [form, setForm] = useState({ name: "", idea: "", style: "", output: "",
                                      scenario: "product_studio", model: "" });
   const [autorun, setAutorun] = useState("gated");   // none | stub | gated | auto
@@ -198,9 +198,17 @@ export function NewProjectModal({ onClose, onCreated }: { onClose: () => void; o
                   placeholder="идея продукта — станет брифом для всех агентов" {...field("idea")} />
         <input style={input} placeholder="стиль/референсы (опционально)" {...field("style")} />
         <input style={input} placeholder="папка проекта (по умолчанию ~/StudioProjects/<имя>)" {...field("output")} />
+        <div className="badge">
+          {scenarios.find((s) => s.name === form.scenario)?.description ?? ""}
+        </div>
         <div style={{ display: "flex", gap: 8 }}>
           <select style={{ ...input, width: "50%" }} {...field("scenario")}>
-            {scenarios.map((s) => <option key={s} value={s}>{s}</option>)}
+            {scenarios.map((s) => (
+              <option key={s.name} value={s.name} title={s.description}>
+                {s.name === "product_studio" ? "🏭 продукт под ключ" :
+                 s.name === "concept_docs" ? "📄 только концепт-документы" : s.name}
+              </option>
+            ))}
           </select>
           <select style={{ ...input, width: "50%" }} {...field("model")}>
             <option value="">модель: default (opus)</option>

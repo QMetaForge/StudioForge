@@ -26,6 +26,7 @@ class Node:
 @dataclass
 class Scenario:
     name: str
+    description: str
     nodes: "dict[str, Node]"
     order: "list[str]"                # topological
 
@@ -62,7 +63,8 @@ def load_scenario(path: Path) -> Scenario:
                 raise ValueError(f"{node.name}: unknown dependency '{dep}'")
 
     order = _toposort(nodes)
-    return Scenario(name=raw["scenario"], nodes=nodes, order=order)
+    return Scenario(name=raw["scenario"], description=raw.get("description", "").strip(),
+                    nodes=nodes, order=order)
 
 
 def _toposort(nodes: "dict[str, Node]") -> "list[str]":

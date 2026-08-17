@@ -23,7 +23,8 @@ export interface ProjectStatus {
 }
 
 export const getProjects = (): Promise<ProjectStatus[]> => req("/projects");
-export const getScenarios = (): Promise<string[]> => req("/scenarios");
+export const getScenarios = (): Promise<Array<{ name: string; description: string }>> =>
+  req("/scenarios");
 export const createProject = (body: Record<string, unknown>) =>
   req("/projects", { method: "POST", body: JSON.stringify(body) });
 export const runProject = (name: string, body: Record<string, unknown>) =>

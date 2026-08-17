@@ -6,13 +6,13 @@
 python3.12 -m venv .venv && .venv/bin/pip install -r requirements.txt
 
 # 1. Запуск (офлайн-stub; без --stub пойдёт в Claude API)
-.venv/bin/python run_graph.py scenarios/game_studio.yaml --stub \
+.venv/bin/python run_graph.py scenarios/concept_docs.yaml --stub \
   --run-dir artifacts/demo --thread run1 \
   --brief "Небольшой roguelike. Постсоветская станция, 1994. PS1+VHS. 2 часа. Godot."
 # ⏸ остановится на human gate (concept/vision) — это interrupt() c checkpoint'ом
 
 # 2. Читаешь artifacts/demo/concept/vision.md, решаешь:
-.venv/bin/python run_graph.py scenarios/game_studio.yaml --stub \
+.venv/bin/python run_graph.py scenarios/concept_docs.yaml --stub \
   --run-dir artifacts/demo --thread run1 --brief x --resume approve
 # досчитает DAG (development+marketing параллельно), затем graphify-индексация
 

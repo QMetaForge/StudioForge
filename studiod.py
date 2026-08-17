@@ -58,7 +58,13 @@ class _Args:  # adapter for studio.py command functions
 
 @app.get("/scenarios")
 def scenarios() -> list:
-    return sorted(f.stem for f in (Path(__file__).parent / "scenarios").glob("*.yaml"))
+    import yaml as _yaml
+    out = []
+    for f in sorted((Path(__file__).parent / "scenarios").glob("*.yaml")):
+        raw = _yaml.safe_load(f.read_text())
+        out.append({"name": f.stem,
+                    "description": str(raw.get("description", "")).strip()})
+    return out
 
 
 @app.post("/projects")

@@ -26,7 +26,8 @@ from pathlib import Path
 import yaml
 
 ROOT = Path(__file__).parent
-PYTHON = str(ROOT / ".venv" / "bin" / "python")
+_venv_python = ROOT / ".venv" / "bin" / "python"
+PYTHON = str(_venv_python) if _venv_python.exists() else sys.executable
 STUDIO_HOME = Path(os.environ.get("STUDIO_HOME", Path.home() / ".studio"))
 REGISTRY = STUDIO_HOME / "registry.json"
 

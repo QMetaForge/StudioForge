@@ -42,7 +42,7 @@ scenario.yaml ─► LangGraph (parent graph)
 
 ```json
 {"event_id":"evt_000017","timestamp":"2026-08-17T13:02:11Z",
- "project_id":"project-1","scenario_id":"game_studio",
+ "project_id":"project-1","scenario_id":"concept_docs",
  "pipeline_id":"art_direction","agent_id":"art_director",
  "type":"tool.started","payload":{"tool":"image_generation"}}
 ```
