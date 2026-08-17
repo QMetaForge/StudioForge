@@ -9,7 +9,9 @@ State (checkpoints) lives in <run-dir>/checkpoints.sqlite under --thread,
 so resume continues the same run. Events stream to console + <run-dir>/events.jsonl.
 """
 import argparse
+import shutil
 import sqlite3
+import subprocess
 from pathlib import Path
 
 from langgraph.checkpoint.sqlite import SqliteSaver
@@ -31,7 +33,8 @@ def main() -> None:
     ap.add_argument("--brief")
     ap.add_argument("--project-file", type=Path,
                     help="project.yaml spec; overrides --brief")
-    ap.add_argument("--run-dir", type=Path, default=ROOT / "artifacts" / "default")
+    ap.add_argument("--run-dir", type=Path,
+                    help="project home; default: project.yaml 'output', else ~/StudioProjects/<project>")
     ap.add_argument("--project", default="project-1")
     ap.add_argument("--thread", default="run-1")
     ap.add_argument("--llm", default="auto",
@@ -49,6 +52,7 @@ def main() -> None:
                     help="skip verify (build/test) steps — e.g. for stub runs")
     args = ap.parse_args()
 
+    spec = {}
     if args.project_file:
         from engine.project import load_project, render_brief
         spec = load_project(args.project_file)
@@ -57,8 +61,20 @@ def main() -> None:
     if not args.brief and not args.resume:
         ap.error("either --brief or --project-file is required")
 
+    # project home: engine repo and project outputs are separate by design
+    out = args.run_dir or spec.get("output")
+    if not out:
+        out = Path.home() / "StudioProjects" / args.project
+    out = Path(str(out)).expanduser().resolve()
+    out.mkdir(parents=True, exist_ok=True)
+    if not (out / ".git").exists():
+        subprocess.run(["git", "init", "-q"], cwd=out, check=False)
+        (out / ".gitignore").write_text("checkpoints.sqlite*\ngraphify-out/cache/\n")
+    if args.project_file:
+        shutil.copy(args.project_file, out / "project.yaml")  # spec travels with project
+
     scenario = load_scenario(args.scenario)
-    store = ArtifactStore(args.run_dir)
+    store = ArtifactStore(out / "artifacts")
     backend = "stub" if args.stub else args.llm
     kwargs = {}
     if backend in ("auto", "claude-code"):
@@ -67,16 +83,16 @@ def main() -> None:
 
     bus = EventBus()
     bus.subscribe(console_sink)
-    bus.subscribe(JsonlSink(args.run_dir / "events.jsonl"))
+    bus.subscribe(JsonlSink(out / "events.jsonl"))
     knowledge = None
     if not args.no_knowledge:
-        knowledge = KnowledgeService(args.run_dir, bus, project_id=args.project)
+        knowledge = KnowledgeService(out, bus, project_id=args.project)
         bus.subscribe(knowledge.on_event)
 
     builder = GraphBuilder(scenario, store, llm, ROOT / "prompts", bus, args.project,
-                           workspace_root=args.run_dir / "workspace",
+                           workspace_root=out / "workspace",
                            skip_verify=args.no_verify)
-    conn = sqlite3.connect(args.run_dir / "checkpoints.sqlite", check_same_thread=False)
+    conn = sqlite3.connect(out / "checkpoints.sqlite", check_same_thread=False)
     app = builder.build().compile(checkpointer=SqliteSaver(conn))
     config = {"configurable": {"thread_id": args.thread}}
 
@@ -103,7 +119,7 @@ def main() -> None:
         if knowledge:
             knowledge.flush()
         print(f"\nDone. Approved pipelines: {sorted(result.get('approved', []))}")
-    print(f"Artifacts: {args.run_dir} | events: {args.run_dir / 'events.jsonl'}")
+    print(f"Project home: {out} | events: {out / 'events.jsonl'}")
     print(f"LLM usage: {llm.usage}")
 
 

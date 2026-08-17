@@ -96,6 +96,23 @@ open artifacts/demo/graphify-out/graph.html
 истины и replay-лог; шина in-process сейчас, Redis Streams потом — интерфейс
 `emit()` не меняется.
 
+## Проектная папка отдельно от конвейера
+
+Движок (этот репо) и проект разделены. `output:` в project.yaml задаёт
+домашнюю папку проекта — там всё копится, авто-`git init`:
+
+```
+~/git/chromadrop/            # output: из project.yaml
+├── project.yaml             # копия спецификации (едет с проектом)
+├── artifacts/               # документы + manifest.json (статусы, provenance)
+├── workspace/               # brand/ game/ landing/ media/ — реальные файлы
+├── events.jsonl             # полная история событий (replay для визуализатора)
+├── checkpoints.sqlite       # состояние LangGraph (resume по --thread)
+└── graphify-out/            # knowledge graph проекта
+```
+
+Приоритет: `--run-dir` (явный) → `output:` из спеки → `~/StudioProjects/<project>`.
+
 ## Product Studio: от project.yaml до игры + лендинга + промо
 
 Заполняешь один файл — `project.yaml` (идея, deliverables, стиль, маркетинг,

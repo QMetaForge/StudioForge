@@ -2,8 +2,11 @@
 # Это единственный вход: всё остальное (нейминг, брендбук, игра, лендинг,
 # промо) выводится из этого файла.
 
-project: color-tetris
+project: chromadrop
 scenario: product_studio
+output: ~/git/chromadrop     # домашняя папка ПРОЕКТА: артефакты, код, медиа,
+                             # события, checkpoints — всё копится тут, отдельно
+                             # от репозитория конвейера
 
 product:
   idea: >
