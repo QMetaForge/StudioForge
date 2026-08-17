@@ -1,0 +1,37 @@
+scenario: game_studio
+
+# Each pipeline node: agent (prompts/<agent>.md), task, depends_on,
+# optional review loop (bounded!) and optional human gate.
+pipelines:
+  concept:
+    agent: creative_director
+    task: Create the game vision document from the brief.
+    output: vision
+    gate: human            # vision must be approved by a human before art/design fan out
+
+  game_design:
+    agent: game_designer
+    task: Create the game design document.
+    output: gdd
+    depends_on: concept
+    review: {agent: critic, max_iterations: 2}
+
+  art_direction:
+    agent: art_director
+    task: Create the visual bible.
+    output: visual-bible
+    depends_on: [concept, game_design]
+    review: {agent: critic, max_iterations: 2}
+
+  development:
+    agent: developer
+    task: Create the technical architecture for the prototype.
+    output: architecture
+    depends_on: [game_design, art_direction]
+    review: {agent: critic, max_iterations: 2}
+
+  marketing:
+    agent: marketer
+    task: Create the positioning document.
+    output: positioning
+    depends_on: [concept, art_direction]

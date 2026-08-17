@@ -1,0 +1,6 @@
+pyyaml>=6.0
+langgraph>=1.0
+langgraph-checkpoint-sqlite
+websockets>=12
+graphifyy            # knowledge graph CLI (Graphify-Labs/graphify)
+anthropic>=0.60      # optional: real LLM mode; without it --stub works

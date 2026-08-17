@@ -1,0 +1,87 @@
+#!/usr/bin/env python3
+"""LangGraph-based studio run.
+
+  .venv/bin/python run_graph.py scenarios/game_studio.yaml --brief "..." --stub
+  # ... stops on human gate (interrupt) ...
+  .venv/bin/python run_graph.py scenarios/game_studio.yaml --brief "..." --stub --resume approve
+
+State (checkpoints) lives in <run-dir>/checkpoints.sqlite under --thread,
+so resume continues the same run. Events stream to console + <run-dir>/events.jsonl.
+"""
+import argparse
+import sqlite3
+from pathlib import Path
+
+from langgraph.checkpoint.sqlite import SqliteSaver
+from langgraph.types import Command
+
+from engine.artifacts import ArtifactStore
+from engine.events import EventBus, JsonlSink, console_sink
+from engine.graph import GraphBuilder
+from engine.knowledge import KnowledgeService
+from engine.llm import make_llm
+from engine.scenario import load_scenario
+
+ROOT = Path(__file__).parent
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("scenario", type=Path)
+    ap.add_argument("--brief", required=True)
+    ap.add_argument("--run-dir", type=Path, default=ROOT / "artifacts" / "default")
+    ap.add_argument("--project", default="project-1")
+    ap.add_argument("--thread", default="run-1")
+    ap.add_argument("--stub", action="store_true")
+    ap.add_argument("--resume", choices=["approve", "reject"],
+                    help="resume a run stopped on interrupt (human gate / escalation)")
+    ap.add_argument("--no-knowledge", action="store_true",
+                    help="skip graphify indexing on approved artifacts")
+    args = ap.parse_args()
+
+    scenario = load_scenario(args.scenario)
+    store = ArtifactStore(args.run_dir)
+    llm = make_llm(stub=args.stub)
+
+    bus = EventBus()
+    bus.subscribe(console_sink)
+    bus.subscribe(JsonlSink(args.run_dir / "events.jsonl"))
+    knowledge = None
+    if not args.no_knowledge:
+        knowledge = KnowledgeService(args.run_dir, bus, project_id=args.project)
+        bus.subscribe(knowledge.on_event)
+
+    builder = GraphBuilder(scenario, store, llm, ROOT / "prompts", bus, args.project)
+    conn = sqlite3.connect(args.run_dir / "checkpoints.sqlite", check_same_thread=False)
+    app = builder.build().compile(checkpointer=SqliteSaver(conn))
+    config = {"configurable": {"thread_id": args.thread}}
+
+    if args.resume:
+        payload = Command(resume=args.resume)
+        print(f"Resuming thread '{args.thread}' with decision: {args.resume}")
+    else:
+        payload = {"brief": args.brief, "approved": [], "iters": {}}
+        bus.emit("project.started", project_id=args.project,
+                 scenario_id=scenario.name, brief=args.brief)
+
+    result = app.invoke(payload, config)
+
+    interrupts = result.get("__interrupt__", [])
+    if interrupts:
+        print("\n⏸  Run paused, human input required:")
+        for intr in interrupts:
+            print(f"   - {intr.value}")
+        print(f"   Re-run with --resume approve|reject (--thread {args.thread})")
+    else:
+        bus.emit("project.finished", project_id=args.project,
+                 scenario_id=scenario.name,
+                 approved=sorted(result.get("approved", [])))
+        if knowledge:
+            knowledge.flush()
+        print(f"\nDone. Approved pipelines: {sorted(result.get('approved', []))}")
+    print(f"Artifacts: {args.run_dir} | events: {args.run_dir / 'events.jsonl'}")
+    print(f"LLM usage: {llm.usage}")
+
+
+if __name__ == "__main__":
+    main()
