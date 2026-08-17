@@ -56,6 +56,52 @@ class _Args:  # adapter for studio.py command functions
     def __init__(self, **kw): self.__dict__.update(kw)
 
 
+@app.get("/scenarios")
+def scenarios() -> list:
+    return sorted(f.stem for f in (Path(__file__).parent / "scenarios").glob("*.yaml"))
+
+
+@app.post("/projects")
+def create_project(body: dict) -> dict:
+    """Создать проект из формы UI: генерирует project.yaml + регистрирует."""
+    import yaml as _yaml
+    name = str(body.get("name", "")).strip()
+    idea = str(body.get("idea", "")).strip()
+    if not name or not idea:
+        return {"ok": False, "error": "нужны name и idea"}
+    spec = {
+        "project": name,
+        "scenario": body.get("scenario") or "product_studio",
+        "output": body.get("output") or f"~/StudioProjects/{name}",
+        "product": {"idea": idea},
+        "style": {"direction": body.get("style", "")},
+        "marketing": {"tone": body.get("tone", "лёгкий, без корпоративщины")},
+        "budgets": {"review_iterations": 2, "build_fix_iterations": 3},
+    }
+    if body.get("model"):
+        spec["models"] = {"default": body["model"]}
+    specs_dir = studio.STUDIO_HOME / "specs"
+    specs_dir.mkdir(parents=True, exist_ok=True)
+    spec_path = specs_dir / f"{name}.yaml"
+    spec_path.write_text(_yaml.safe_dump(spec, allow_unicode=True, sort_keys=False))
+    studio.cmd_add(_Args(spec=str(spec_path)))
+    return {"ok": True, "spec": str(spec_path)}
+
+
+@app.get("/projects/{name}/file")
+def project_file(name: str, path: str) -> dict:
+    """Читать файл проекта (артефакт для ревью на гейте). Путь заперт в home."""
+    reg = studio.load_registry()
+    p = studio.project(reg, name)
+    home = Path(p["home"]).resolve()
+    target = (home / path).resolve()
+    if not str(target).startswith(str(home)):
+        return {"ok": False, "error": "path escapes project home"}
+    if not target.exists():
+        return {"ok": False, "error": f"нет файла: {path}"}
+    return {"ok": True, "path": path, "content": target.read_text()[:40000]}
+
+
 @app.post("/projects/{name}/run")
 def run(name: str, body: "dict | None" = None) -> dict:
     body = body or {}

@@ -3,10 +3,12 @@
  *  pipeline -> filters agents/events; agent -> expanded card with the live
  *  model stream; event -> full JSON. The office toy view lives at /office. */
 
-import { useMemo, useReducer, useState } from "react";
+import { useEffect, useMemo, useReducer, useState } from "react";
 import { StudioEvent, ROLE_EMOJI } from "@/lib/protocol";
 import { emptyState, applyEvent, PipelineInfo, AgentInfo } from "@/lib/store";
 import { useEventStream } from "@/lib/useEventStream";
+import { NewProjectModal, ProjectAdmin } from "@/components/Admin";
+import { ProjectStatus, getProjects } from "@/lib/api";
 
 const PIPE_GLYPH: Record<string, string> = {
   pending: "○", running: "◐", blocked: "◌", done: "●",
@@ -56,6 +58,10 @@ function AgentCard({ a, open, onClick }: { a: AgentInfo; open: boolean; onClick:
   );
 }
 
+const ADMIN_GLYPH: Record<string, string> = {
+  new: "○", running: "◐", waiting_gate: "◑", done: "●", failed: "✕", crashed: "✕",
+};
+
 export default function Page() {
   // multi-project: one DashboardState per project_id from the merged stream
   const projectsRef = useMemo(() => new Map<string, ReturnType<typeof emptyState>>(), []);
@@ -69,7 +75,20 @@ export default function Page() {
     bump();
   });
   const fallback = useMemo(emptyState, []);
-  const projectIds = [...projectsRef.keys()];
+
+  // control plane: registry + live worker states, polled from studiod
+  const [admin, setAdmin] = useState<Map<string, ProjectStatus>>(new Map());
+  const [showNew, setShowNew] = useState(false);
+  const refreshAdmin = () =>
+    getProjects().then((list) => setAdmin(new Map(list.map((p) => [p.name, p]))))
+      .catch(() => null);
+  useEffect(() => {
+    refreshAdmin();
+    const t = setInterval(refreshAdmin, 3000);
+    return () => clearInterval(t);
+  }, []);
+
+  const projectIds = [...new Set([...projectsRef.keys(), ...admin.keys()])];
   const activeProject = projSel ?? projectIds[0] ?? null;
   const stateRef = (activeProject && projectsRef.get(activeProject)) || fallback;
 
@@ -104,9 +123,14 @@ export default function Page() {
                          border: "1px solid var(--border)",
                          color: id === activeProject ? "var(--accent)" : "var(--dim)",
                          background: id === activeProject ? "#152230" : "transparent" }}>
-            {id}
+            {ADMIN_GLYPH[admin.get(id)?.status?.state ?? ""] ?? "·"} {id}
           </span>
         ))}
+        <span onClick={() => setShowNew(true)}
+              style={{ cursor: "pointer", padding: "1px 8px", borderRadius: 4,
+                       border: "1px dashed var(--border)", color: "var(--ok)" }}>
+          + проект
+        </span>
         <span className="badge">{stateRef.scenario || ""}</span>
         <span className="badge">{status}</span>
         {stateRef.finished && <span className="st-done">✔ завершено: {stateRef.finished.join(", ")}</span>}
@@ -166,11 +190,19 @@ export default function Page() {
             <pre className="json">{JSON.stringify(eventSel, null, 2)}</pre>
           ) : agentSel && stateRef.agents.get(agentSel) ? (
             <AgentDetail a={stateRef.agents.get(agentSel)!} />
+          ) : activeProject && admin.get(activeProject) ? (
+            <>
+              <ProjectAdmin p={admin.get(activeProject)!} onChanged={refreshAdmin} />
+              <ProjectDetail state={stateRef} />
+            </>
           ) : (
             <ProjectDetail state={stateRef} />
           )}
         </div>
       </div>
+      {showNew && (
+        <NewProjectModal onClose={() => setShowNew(false)} onCreated={refreshAdmin} />
+      )}
     </div>
   );
 }
