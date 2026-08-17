@@ -128,14 +128,22 @@ def cmd_run(args) -> None:
     st = read_state(Path(p["home"]))
     if st.get("state") == "running":
         sys.exit(f"{args.name} уже выполняется (pid {st.get('pid')})")
+    # запомнить опции прогона: approve/reject переиспользуют их же,
+    # чтобы resume не переключил проект на другой backend/модель
+    p["run_opts"] = {"llm": args.llm, "model": args.model, "yes": bool(args.yes)}
+    save_registry(reg)
+    spawn_worker(p, _opts_to_args(p["run_opts"]))
+
+
+def _opts_to_args(opts: dict) -> "list[str]":
     extra = []
-    if args.yes:
+    if opts.get("yes"):
         extra.append("--yes")
-    if args.llm:
-        extra += ["--llm", args.llm]
-    if args.model:
-        extra += ["--model", args.model]
-    spawn_worker(p, extra)
+    if opts.get("llm"):
+        extra += ["--llm", opts["llm"]]
+    if opts.get("model"):
+        extra += ["--model", opts["model"]]
+    return extra
 
 
 def cmd_gates(_args) -> None:
@@ -158,7 +166,10 @@ def cmd_gates(_args) -> None:
 def _resume(args, decision: str) -> None:
     reg = load_registry()
     p = project(reg, args.name)
-    spawn_worker(p, ["--resume", decision] + (["--yes"] if getattr(args, "yes", False) else []))
+    opts = dict(p.get("run_opts", {}))
+    if getattr(args, "yes", False):
+        opts["yes"] = True
+    spawn_worker(p, ["--resume", decision] + _opts_to_args(opts))
 
 
 def cmd_approve(args) -> None: _resume(args, "approve")
