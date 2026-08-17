@@ -45,7 +45,9 @@ def main() -> None:
                     help="claude-code tool allowlist, напр. 'mcp__higgsfield__*' (можно несколько раз)")
     ap.add_argument("--stub", action="store_true", help="alias for --llm stub")
     ap.add_argument("--resume", choices=["approve", "reject"],
-                    help="resume a run stopped on interrupt (human gate / escalation)")
+                    help="decision for a pending interrupt (human gate / escalation)")
+    ap.add_argument("--yes", action="store_true",
+                    help="автопилот: продолжить незавершённый прогон, все гейты approve, до финала")
     ap.add_argument("--no-knowledge", action="store_true",
                     help="skip graphify indexing on approved artifacts")
     ap.add_argument("--no-verify", action="store_true",
@@ -58,9 +60,6 @@ def main() -> None:
         spec = load_project(args.project_file)
         args.brief = render_brief(spec)
         args.project = spec.get("project", args.project)
-    if not args.brief and not args.resume:
-        ap.error("either --brief or --project-file is required")
-
     # project home: engine repo and project outputs are separate by design
     out = args.run_dir or spec.get("output")
     if not out:
@@ -96,22 +95,46 @@ def main() -> None:
     app = builder.build().compile(checkpointer=SqliteSaver(conn))
     config = {"configurable": {"thread_id": args.thread}}
 
-    if args.resume:
-        payload = Command(resume=args.resume)
-        print(f"Resuming thread '{args.thread}' with decision: {args.resume}")
+    # --- resume detection: unfinished thread continues by default -------------
+    state = app.get_state(config)
+    pending_interrupt = any(t.interrupts for t in state.tasks)
+    in_progress = bool(state.next)
+
+    if args.resume or (pending_interrupt and args.yes):
+        decision = args.resume or "approve"
+        payload = Command(resume=decision)
+        print(f"Resuming thread '{args.thread}' with decision: {decision}")
+    elif pending_interrupt:
+        print(f"⏸  Thread '{args.thread}' ждёт решения по гейту:")
+        for t in state.tasks:
+            for intr in t.interrupts:
+                print(f"   - {intr.value}")
+        print("   Продолжить: --resume approve|reject, либо --yes (автопилот)")
+        return
+    elif in_progress:
+        payload = None  # continue from checkpoint, no new input
+        print(f"Continuing unfinished thread '{args.thread}' from checkpoint "
+              f"(next: {', '.join(state.next)})")
     else:
+        if not args.brief:
+            ap.error("new run needs --brief or --project-file")
         payload = {"brief": args.brief, "approved": [], "iters": {}}
         bus.emit("project.started", project_id=args.project,
                  scenario_id=scenario.name, brief=args.brief)
 
     result = app.invoke(payload, config)
+    # autopilot: keep approving interrupts until the graph completes
+    while args.yes and result.get("__interrupt__"):
+        for intr in result["__interrupt__"]:
+            print(f"   [auto-approve] {intr.value.get('pipeline')}: {intr.value.get('reason')}")
+        result = app.invoke(Command(resume="approve"), config)
 
     interrupts = result.get("__interrupt__", [])
     if interrupts:
         print("\n⏸  Run paused, human input required:")
         for intr in interrupts:
             print(f"   - {intr.value}")
-        print(f"   Re-run with --resume approve|reject (--thread {args.thread})")
+        print(f"   Re-run with --resume approve|reject or --yes (--thread {args.thread})")
     else:
         bus.emit("project.finished", project_id=args.project,
                  scenario_id=scenario.name,

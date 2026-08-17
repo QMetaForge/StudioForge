@@ -18,6 +18,7 @@ from typing import Annotated, TypedDict
 from langgraph.graph import StateGraph, START, END
 from langgraph.types import interrupt
 
+import json
 import subprocess
 
 from .agent import Agent
@@ -62,9 +63,22 @@ class GraphBuilder:
                                else store.root / "workspace").resolve()
         self.skip_verify = skip_verify
         self._agents: "dict[str, Agent]" = {}
-        self._drafts: "dict[str, str]" = {}     # pipeline -> current draft content
-        self._notes: "dict[str, str]" = {}      # pipeline -> reviewer notes
         self._spawned: "set[str]" = set()
+        # revision notes survive process restarts (resume mid review/verify loop)
+        self._notes_path = self.store.root / "notes.json"
+        self._notes: "dict[str, str]" = (
+            json.loads(self._notes_path.read_text()) if self._notes_path.exists() else {})
+
+    def _set_note(self, pipeline: str, note: "str | None") -> None:
+        if note is None:
+            self._notes.pop(pipeline, None)
+        else:
+            self._notes[pipeline] = note
+        self._notes_path.write_text(json.dumps(self._notes, ensure_ascii=False))
+
+    def _draft(self, node: Node) -> str:
+        """Current draft: from the artifact store, so restarts lose nothing."""
+        return self.store.read(node.name, node.output)
 
     # -- helpers ---------------------------------------------------------------
 
@@ -106,7 +120,6 @@ class GraphBuilder:
                 task += f"\n\nRevise your previous output using these notes:\n{self._notes[node.name]}"
             context = self._context(node, state["brief"])
             content = self._agent(node.agent).run(task, context)
-            self._drafts[node.name] = content
             self.store.save(node.name, node.output, content,
                             produced_by=node.agent, inputs_hash="")
             if node.mode == "files":
@@ -133,14 +146,14 @@ class GraphBuilder:
                 "Review the artifact below against the inputs. "
                 "Reply 'VERDICT: APPROVED' or 'VERDICT: REVISE' plus concrete notes.",
                 {**self._context(node, state["brief"]),
-                 f"{node.name}/{node.output} (under review)": self._drafts[node.name]})
+                 f"{node.name}/{node.output} (under review)": self._draft(node)})
             if "VERDICT: APPROVED" in verdict.upper():
-                self._notes.pop(node.name, None)
+                self._set_note(node.name, None)
                 self.store.set_status(node.name, node.output, "approved", by=reviewer_role)
                 self._emit("review.approved", node, agent_id=reviewer_role,
                            artifact=f"{node.name}/{node.output}")
             else:
-                self._notes[node.name] = verdict
+                self._set_note(node.name, verdict)
                 self._emit("review.rejected", node, agent_id=reviewer_role,
                            artifact=f"{node.name}/{node.output}")
             return {}
@@ -171,10 +184,10 @@ class GraphBuilder:
             except Exception as e:
                 rc, out = 1, str(e)
             if rc == 0:
-                self._notes.pop(node.name, None)
+                self._set_note(node.name, None)
                 self._emit("tool.finished", node, tool="verify")
             else:
-                self._notes[node.name] = f"Build/test failed (exit {rc}):\n{out[-2000:]}"
+                self._set_note(node.name, f"Build/test failed (exit {rc}):\n{out[-2000:]}")
                 self._emit("tool.failed", node, tool="verify", error=out[-500:])
             return {}
         return verify

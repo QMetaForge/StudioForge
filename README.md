@@ -113,6 +113,36 @@ open artifacts/demo/graphify-out/graph.html
 
 Приоритет: `--run-dir` (явный) → `output:` из спеки → `~/StudioProjects/<project>`.
 
+## Продолжение и восстановление
+
+Запуск той же команды на незавершённом проекте **продолжает** его, не начинает заново:
+
+- нет checkpoint'а → новый прогон (нужен `--project-file`/`--brief`);
+- тред ждёт гейта → без флагов покажет, что именно ждёт, и выйдет;
+  `--resume approve|reject` — ручное решение; `--yes` — автопилот:
+  апрувит все гейты/эскалации и едет до финала;
+- тред прерван не на гейте (упал процесс, ctrl-c) → продолжит с checkpoint'а,
+  завершённые узлы не пересчитываются.
+
+Что сохраняется между запусками (всё в папке проекта):
+`checkpoints.sqlite` — состояние LangGraph по `--thread`; `artifacts/` +
+`manifest.json` — все версии документов и статусы; `artifacts/notes.json` —
+замечания ревьюера/ошибки verify (петля доработки переживает рестарт);
+`workspace/` — код и файлы; `events.jsonl` — полная история; `graphify-out/` —
+граф знаний (обновляется после каждого прогона по approved-артефактам).
+
+## Смотреть процесс и граф
+
+```bash
+open ~/git/chromadrop/graphify-out/graph.html        # интерактивный knowledge graph
+.venv/bin/graphify explain "Chromadrop" --graph ~/git/chromadrop/graphify-out/graph.json
+
+.venv/bin/python -m engine.ws_bridge --log ~/git/chromadrop/events.jsonl --port 8765
+# ws://127.0.0.1:8765 — replay + live поток событий (сюда подключается
+# Pixel Agents provider; пока UI-форк не собран — любой ws-клиент)
+tail -f ~/git/chromadrop/events.jsonl                # или просто так
+```
+
 ## Product Studio: от project.yaml до игры + лендинга + промо
 
 Заполняешь один файл — `project.yaml` (идея, deliverables, стиль, маркетинг,
