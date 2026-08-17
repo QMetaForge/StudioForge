@@ -15,9 +15,11 @@ is one flag, nothing else changes.
 from __future__ import annotations
 
 import hashlib
+import os
 import shutil
 import subprocess
 import textwrap
+import threading
 import time
 from pathlib import Path
 
@@ -61,6 +63,9 @@ class ClaudeCodeLLM(BaseLLM):
     = pure text generation, no tools.
     """
     name = "claude-code"
+    RETRIES = 3
+    # parallel `claude -p` sessions are flaky above a few at once
+    _semaphore = threading.Semaphore(int(os.environ.get("STUDIO_MAX_SESSIONS", "2")))
 
     def __init__(self, model: "str | None" = None,
                  allowed_tools: "list[str] | None" = None,
@@ -73,9 +78,9 @@ class ClaudeCodeLLM(BaseLLM):
         # cwd = project home: sessions belong to the project workspace, so
         # visualizers watching that workspace (Pixel Agents) see the agents
         self.cwd = str(cwd) if cwd else None
-        self.usage = {"calls": 0}
+        self.usage = {"calls": 0, "retries": 0}
 
-    def complete(self, system: str, prompt: str) -> str:
+    def _attempt(self, system: str, prompt: str) -> "tuple[int, str, str]":
         cmd = ["claude", "-p", "--output-format", "text",
                "--append-system-prompt", system]
         if self.model:
@@ -84,12 +89,28 @@ class ClaudeCodeLLM(BaseLLM):
             cmd += ["--allowedTools", ",".join(self.allowed_tools)]
         else:
             cmd += ["--tools", ""]  # pure generation: no tool loop
-        result = subprocess.run(cmd, input=prompt, capture_output=True,
-                                text=True, timeout=self.timeout, cwd=self.cwd)
-        self.usage["calls"] += 1
-        if result.returncode != 0:
-            raise RuntimeError(f"claude -p failed: {result.stderr[-500:]}")
-        return result.stdout.strip()
+        with self._semaphore:
+            result = subprocess.run(cmd, input=prompt, capture_output=True,
+                                    text=True, timeout=self.timeout, cwd=self.cwd)
+        return result.returncode, result.stdout.strip(), result.stderr
+
+    @staticmethod
+    def _is_bogus(out: str) -> bool:
+        # headless CLI failure modes that still exit 0
+        return not out or (len(out) < 80 and "execution error" in out.lower())
+
+    def complete(self, system: str, prompt: str) -> str:
+        last_err = ""
+        for attempt in range(1, self.RETRIES + 1):
+            rc, out, err = self._attempt(system, prompt)
+            self.usage["calls"] += 1
+            if rc == 0 and not self._is_bogus(out):
+                return out
+            last_err = err.strip() or out or f"exit {rc}"
+            self.usage["retries"] += 1
+            if attempt < self.RETRIES:
+                time.sleep(5 * attempt)  # backoff before retry
+        raise RuntimeError(f"claude -p failed after {self.RETRIES} attempts: {last_err[-500:]}")
 
 
 class CodexLLM(BaseLLM):
@@ -157,6 +178,7 @@ class LoggingLLM(BaseLLM):
         self.log_root = Path(log_root)
         (self.log_root / "calls").mkdir(parents=True, exist_ok=True)
         self._n = 0
+        self._lock = threading.Lock()  # parallel pipelines share this logger
 
     @property
     def usage(self):
@@ -165,25 +187,27 @@ class LoggingLLM(BaseLLM):
     def _log(self, line: str) -> None:
         msg = f"[{time.strftime('%H:%M:%S')}] {line}"
         print(msg, flush=True)
-        with (self.log_root / "run.log").open("a") as f:
+        with self._lock, (self.log_root / "run.log").open("a") as f:
             f.write(msg + "\n")
 
     def complete(self, system: str, prompt: str) -> str:
-        self._n += 1
+        with self._lock:
+            self._n += 1
+            n = self._n
         role = (system.splitlines()[0][:70] if system else "?")
-        self._log(f"llm#{self._n:03d} ▶ {self.inner.name} | {role} | prompt {len(prompt)} chars")
+        self._log(f"llm#{n:03d} ▶ {self.inner.name} | {role} | prompt {len(prompt)} chars")
         start = time.time()
         try:
             out = self.inner.complete(system, prompt)
         except Exception as e:
-            self._log(f"llm#{self._n:03d} ✖ FAILED after {time.time() - start:.0f}s: {e}")
+            self._log(f"llm#{n:03d} ✖ FAILED after {time.time() - start:.0f}s: {e}")
             raise
         elapsed = time.time() - start
-        dump = self.log_root / "calls" / f"{self._n:04d}.md"
-        dump.write_text(f"# call {self._n} | {role} | {elapsed:.0f}s\n\n"
+        dump = self.log_root / "calls" / f"{n:04d}.md"
+        dump.write_text(f"# call {n} | {role} | {elapsed:.0f}s\n\n"
                         f"## system\n\n{system}\n\n## prompt\n\n{prompt}\n\n"
                         f"## response\n\n{out}\n")
-        self._log(f"llm#{self._n:03d} ✔ {elapsed:.0f}s -> {len(out)} chars (logs/calls/{dump.name})")
+        self._log(f"llm#{n:03d} ✔ {elapsed:.0f}s -> {len(out)} chars (logs/calls/{dump.name})")
         return out
 
 
