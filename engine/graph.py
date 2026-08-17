@@ -273,6 +273,9 @@ class GraphBuilder:
             return {}
 
         def deps_router(state: StudioState) -> str:
+            entry = self.store.get(node.name, node.output)
+            if entry and entry.get("status") == "approved":
+                return "cached"   # artifact-level resume: works across threads
             missing = [d for d in node.depends_on if d not in state["approved"]]
             if missing:
                 self._emit("pipeline.blocked", node, missing=missing)
@@ -280,12 +283,19 @@ class GraphBuilder:
             self._emit("pipeline.started", node)
             return "produce"
 
+        def cached(state: StudioState) -> dict:
+            self._emit("pipeline.finished", node, status="cached")
+            return {"approved": [node.name]}
+
         sub.add_node("check_deps", check_deps)
+        sub.add_node("cached", cached)
         sub.add_node("produce", self._make_produce(node))
         sub.add_node("gate", self._make_gate(node))
         sub.add_edge(START, "check_deps")
         sub.add_conditional_edges("check_deps", deps_router,
-                                  {"produce": "produce", "blocked": END})
+                                  {"produce": "produce", "blocked": END,
+                                   "cached": "cached"})
+        sub.add_edge("cached", END)
         has_verify = bool(node.verify) and not self.skip_verify
         if node.review or has_verify:
             sub.add_node("escalate", self._make_escalate(node))

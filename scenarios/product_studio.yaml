@@ -81,3 +81,13 @@ pipelines:
     depends_on: [storyboards, brand_identity]
     mode: files
     workspace: media
+
+  release:
+    agent: release_manager
+    task: >
+      Упакуй проект: README со всеми командами запуска, Dockerfile для игры
+      и лендинга, docker-compose для запуска всего сразу.
+    output: release-notes
+    depends_on: [game_dev, landing, media_tasks]
+    mode: files
+    workspace: "."
