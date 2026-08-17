@@ -148,6 +148,13 @@ def main() -> None:
         bus.subscribe(console_sink)
     bus.subscribe(JsonlSink(out / "events.jsonl"))
     bus.subscribe(TextLogSink(out / "logs" / "run.log"))
+    # step 3: distributed transport (workers on other machines) — opt-in
+    from engine.redis_bus import RedisSink, redis_url
+    if redis_url():
+        try:
+            bus.subscribe(RedisSink(redis_url()))
+        except Exception as e:
+            print(f"[redis] transport disabled: {e}")
 
     # stream "what the agent is thinking" from headless sessions into the bus
     inner = llm.inner

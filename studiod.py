@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import threading
 from pathlib import Path
 
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
@@ -107,19 +108,37 @@ class Aggregator:
                 self.offsets[f] = fh.tell()
         return lines
 
+    async def _broadcast(self, line: str) -> None:
+        self.history.append(line)
+        if len(self.history) > 20000:
+            self.history = self.history[-10000:]
+        dead = set()
+        for ws in self.clients:
+            try:
+                await ws.send_text(line)
+            except Exception:
+                dead.add(ws)
+        self.clients -= dead
+
     async def loop(self) -> None:
+        from engine.redis_bus import redis_url, tail_stream
+        url = redis_url()
+        if url:
+            # distributed mode: consume the shared Redis stream
+            queue: "asyncio.Queue[str]" = asyncio.Queue()
+            main_loop = asyncio.get_running_loop()
+
+            def reader() -> None:
+                for line in tail_stream(url):
+                    asyncio.run_coroutine_threadsafe(queue.put(line), main_loop)
+
+            threading.Thread(target=reader, daemon=True).start()
+            while True:
+                await self._broadcast(await queue.get())
+        # local mode: tail every project's events.jsonl
         while True:
             for line in self._read_new():
-                self.history.append(line)
-                dead = set()
-                for ws in self.clients:
-                    try:
-                        await ws.send_text(line)
-                    except Exception:
-                        dead.add(ws)
-                self.clients -= dead
-            if len(self.history) > 20000:
-                self.history = self.history[-10000:]
+                await self._broadcast(line)
             await asyncio.sleep(0.3)
 
 

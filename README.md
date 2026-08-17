@@ -280,6 +280,63 @@ naming (gate: human) ─► brand_identity (files: brandbook.md, logo.svg, palet
 key art/баннеров + видео-шоты UGC с палитрой из брендбука в каждом промпте).
 Исполняются через higgsfield MCP (оператор/Claude Code сейчас, MCP gateway потом).
 
+## Мультипроектная оркестрация (studio / studiod)
+
+Ядро не менялось: 1 воркер-процесс `run_graph` = 1 проект, всё состояние —
+в папке проекта. Мультипроектность — слой сверху, три ступени включения:
+
+### Ступень 1: CLI `studio.py`
+
+```bash
+.venv/bin/python studio.py add project.yaml     # регистрация (имя/scenario/output из спеки)
+.venv/bin/python studio.py run chromadrop --llm claude-code --yes
+.venv/bin/python studio.py list                 # ○ new ◐ running ◑ waiting_gate ● done ✕ crashed
+.venv/bin/python studio.py gates                # все проекты, ждущие человека
+.venv/bin/python studio.py approve chromadrop   # resume с опциями исходного прогона
+.venv/bin/python studio.py status chromadrop    # status.json + хвост лога
+.venv/bin/python studio.py stop chromadrop      # SIGTERM группе; checkpoint цел
+```
+
+Механика: реестр `~/.studio/registry.json` (`STUDIO_HOME` переопределяет);
+воркер пишет `<home>/status.json` (running/waiting_gate/done/failed + pid,
+гейты с причинами) — контрол-плоскость читает состояние без парсинга логов,
+мёртвый pid детектится как crashed (лечится повторным `run` — auto-resume).
+Опции прогона (llm/model/yes) запоминаются в реестре: `approve` не может
+случайно переключить проект со stub на подписку. Глобальный лимит
+headless-сессий на ВСЕ проекты: файловые локи `~/.studio/sessions`
+(`STUDIO_MAX_SESSIONS`, default 3) — N воркеров делят одну подписку.
+
+### Ступень 2: демон `studiod` + мультипроектный дашборд
+
+```bash
+.venv/bin/uvicorn studiod:app --port 8500
+# REST: GET /projects, /gates; POST /projects/{name}/run|approve|reject|stop
+# WS /ws: агрегат событий ВСЕХ проектов (replay + live)
+cd viewer-next && npm run dev
+open http://127.0.0.1:3000        # дашборд по умолчанию слушает ws://127.0.0.1:8500/ws
+```
+
+Агрегатор тейлит `events.jsonl` каждого зарегистрированного проекта и мержит
+в один WS — `project_id` уже есть в каждом событии протокола. В шапке
+дашборда — чипы проектов (клик = переключение), состояние — отдельный
+reducer на проект.
+
+### Ступень 3: Redis Streams (воркеры на разных машинах)
+
+```bash
+export STUDIO_REDIS_URL=redis://127.0.0.1:6379/0   # включает транспорт
+# нет Redis: docker compose -f docker-compose.studio.yml up -d
+```
+
+Воркеры дополнительно публикуют события в стрим `studio:events`
+(XADD, maxlen), studiod при заданном `STUDIO_REDIS_URL` читает стрим вместо
+файлов. `events.jsonl` остаётся всегда — источник истины и replay проекта;
+Redis — только транспорт. Протокол не меняется. Проверено end-to-end:
+воркер → XADD → studiod → WS-клиент.
+
+Узкие места по дизайну: общая подписка (решается глобальными слотами сессий)
+и человек на гейтах (решается единым inbox: `studio gates` / GET /gates).
+
 ## Что дальше
 
 - Форк Pixel Agents: реальный provider по `StudioProvider.ts`, departments→Areas.
@@ -287,5 +344,6 @@ key art/баннеров + видео-шоты UGC с палитрой из бр
 - Domain Graph (Task→KPI→Objective) отдельно от Graphify; общий Knowledge API → MCP.
 - KPI engine как ещё один подписчик шины (`kpi.updated` уже в протоколе).
 - Вложенные шаблоны пайплайнов (`template: design_bureau`) = переиспользуемые subgraph'ы.
-- Redis Streams вместо file-tail, когда появится больше одного процесса.
+- Per-project бюджеты вызовов/токенов в реестре + KPI engine.
+- Кнопки run/approve в дашборде (REST уже есть в studiod).
 # StudioForge
