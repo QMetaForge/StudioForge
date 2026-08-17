@@ -14,8 +14,12 @@ class Node:
     task: str
     output: str
     depends_on: "list[str]" = field(default_factory=list)
-    review: "dict | None" = None      # {agent, max_iterations}
+    review: "dict | None" = None      # {agent}
+    verify: "dict | None" = None      # {command, workdir?} — build/test loop
     gate: "str | None" = None         # "human" -> requires approval before dependents run
+    mode: str = "doc"                 # "doc" | "files"
+    workspace: "str | None" = None    # subdir for files mode (workspace/<name>)
+    budget: int = 2                   # total produce iterations before escalation
 
 
 @dataclass
@@ -32,14 +36,22 @@ def load_scenario(path: Path) -> Scenario:
         deps = spec.get("depends_on", [])
         if isinstance(deps, str):
             deps = [deps]
+        review = spec.get("review")
+        budget = spec.get("budget")
+        if budget is None:
+            budget = int((review or {}).get("max_iterations", 2))
         nodes[name] = Node(
             name=name,
             agent=spec["agent"],
             task=spec["task"],
             output=spec.get("output", name),
             depends_on=deps,
-            review=spec.get("review"),
+            review=review,
+            verify=spec.get("verify"),
             gate=spec.get("gate"),
+            mode=spec.get("mode", "doc"),
+            workspace=spec.get("workspace"),
+            budget=budget,
         )
 
     for node in nodes.values():

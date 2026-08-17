@@ -1,0 +1,44 @@
+# ПРОЕКТНАЯ СПЕЦИФИКАЦИЯ — заполни и запусти product_studio.
+# Это единственный вход: всё остальное (нейминг, брендбук, игра, лендинг,
+# промо) выводится из этого файла.
+
+project: color-tetris
+scenario: product_studio
+
+product:
+  idea: >
+    Тетрис, в котором линия разрушается не по заполнению ряда, а по
+    совпадению цвета стыкующихся блоков: три и более соприкасающихся
+    блока одного цвета исчезают. Гравитация после схлопывания, комбо-цепочки.
+  genre: casual puzzle / arcade
+  platform: web (desktop + mobile, canvas)
+  session_length: 3-5 минут
+  audience: казуальные игроки 18-40, ностальгия по тетрису
+
+deliverables:
+  game: true            # играбельная web-версия
+  landing: true         # Next.js static export, игра встроена
+  brandbook: true       # имя, логотип (SVG), палитра, типографика, tone of voice
+  ugc_videos: 3         # talking-head "смотрите какая забавная игра" + геймплей
+  promo_images: 4       # key art, скриншоты-баннеры
+
+style:
+  direction: >
+    Неоновая ретро-аркада, но чистая и современная: тёмный фон, сочные
+    цвета блоков, никакого пиксель-арта ради пиксель-арта.
+  references: [ "Lumines", "Two Dots", "80s arcade cabinets" ]
+
+marketing:
+  tone: лёгкий, ироничный, без корпоративщины
+  ugc_hook: >
+    "Смотрите, какая забавная игра — почти тетрис, но с заметным апгрейдом"
+  channels: [ tiktok, instagram reels, youtube shorts ]
+
+tech:
+  game_stack: vanilla TypeScript + canvas, без зависимостей
+  landing_stack: nextjs static export
+  media_backend: higgsfield   # image/video генерация через MCP
+
+budgets:
+  review_iterations: 2
+  build_fix_iterations: 3

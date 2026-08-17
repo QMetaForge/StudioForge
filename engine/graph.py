@@ -18,11 +18,14 @@ from typing import Annotated, TypedDict
 from langgraph.graph import StateGraph, START, END
 from langgraph.types import interrupt
 
+import subprocess
+
 from .agent import Agent
 from .artifacts import ArtifactStore
 from .events import EventBus
 from .llm import BaseLLM
 from .scenario import Node, Scenario
+from .workspace import FILES_CONTRACT, extract_files, write_files
 
 
 def _merge(a: dict, b: dict) -> dict:
@@ -47,13 +50,17 @@ class StudioState(TypedDict):
 
 class GraphBuilder:
     def __init__(self, scenario: Scenario, store: ArtifactStore, llm: BaseLLM,
-                 prompts_dir: Path, bus: EventBus, project_id: str):
+                 prompts_dir: Path, bus: EventBus, project_id: str,
+                 workspace_root: "Path | None" = None, skip_verify: bool = False):
         self.scenario = scenario
         self.store = store
         self.llm = llm
         self.prompts_dir = Path(prompts_dir)
         self.bus = bus
         self.project_id = project_id
+        self.workspace_root = (Path(workspace_root) if workspace_root
+                               else store.root / "workspace").resolve()
+        self.skip_verify = skip_verify
         self._agents: "dict[str, Agent]" = {}
         self._drafts: "dict[str, str]" = {}     # pipeline -> current draft content
         self._notes: "dict[str, str]" = {}      # pipeline -> reviewer notes
@@ -93,16 +100,26 @@ class GraphBuilder:
             self._emit("agent.started", node)
             self._emit("agent.thinking", node)
             task = node.task
+            if node.mode == "files":
+                task += FILES_CONTRACT
             if node.name in self._notes:
-                task += f"\n\nRevise your previous artifact using reviewer notes:\n{self._notes[node.name]}"
+                task += f"\n\nRevise your previous output using these notes:\n{self._notes[node.name]}"
             context = self._context(node, state["brief"])
             content = self._agent(node.agent).run(task, context)
             self._drafts[node.name] = content
             self.store.save(node.name, node.output, content,
                             produced_by=node.agent, inputs_hash="")
-            event = "artifact.updated" if iteration > 1 else "artifact.created"
-            self._emit(event, node, artifact=f"{node.name}/{node.output}",
-                       iteration=iteration)
+            if node.mode == "files":
+                files = extract_files(content)
+                written = write_files(self.workspace_root / (node.workspace or node.name), files)
+                self._emit("artifact.updated" if iteration > 1 else "artifact.created",
+                           node, artifact=f"{node.name}/{node.output}",
+                           iteration=iteration,
+                           files=[str(p.relative_to(self.workspace_root)) for p in written])
+            else:
+                event = "artifact.updated" if iteration > 1 else "artifact.created"
+                self._emit(event, node, artifact=f"{node.name}/{node.output}",
+                           iteration=iteration)
             return {"iters": {node.name: iteration}}
         return produce
 
@@ -130,26 +147,58 @@ class GraphBuilder:
         return review
 
     def _route_after_review(self, node: Node):
-        max_iter = int(node.review.get("max_iterations", 2)) if node.review else 0
+        ok = "verify" if (node.verify and not self.skip_verify) else "gate"
 
         def route(state: StudioState) -> str:
             if node.name not in self._notes:
+                return ok
+            if state["iters"].get(node.name, 0) < node.budget:
+                return "produce"
+            return "escalate"
+        return route
+
+    def _make_verify(self, node: Node):
+        command = node.verify["command"]
+        workdir = self.workspace_root / node.verify.get(
+            "workdir", node.workspace or node.name)
+
+        def verify(state: StudioState) -> dict:
+            self._emit("tool.started", node, tool="verify", command=command)
+            try:
+                result = subprocess.run(command, shell=True, cwd=workdir,
+                                        capture_output=True, text=True, timeout=600)
+                rc, out = result.returncode, (result.stdout + result.stderr)
+            except Exception as e:
+                rc, out = 1, str(e)
+            if rc == 0:
+                self._notes.pop(node.name, None)
+                self._emit("tool.finished", node, tool="verify")
+            else:
+                self._notes[node.name] = f"Build/test failed (exit {rc}):\n{out[-2000:]}"
+                self._emit("tool.failed", node, tool="verify", error=out[-500:])
+            return {}
+        return verify
+
+    def _route_after_verify(self, node: Node):
+        def route(state: StudioState) -> str:
+            if node.name not in self._notes:
                 return "gate"
-            if state["iters"].get(node.name, 0) < max_iter:
+            if state["iters"].get(node.name, 0) < node.budget:
                 return "produce"
             return "escalate"
         return route
 
     def _make_escalate(self, node: Node):
         def escalate(state: StudioState) -> dict:
+            escalated_by = node.review["agent"] if node.review else "verify"
             self._emit("agent.waiting", node,
-                       reason="review budget exhausted, needs human decision")
+                       reason="iteration budget exhausted, needs human decision")
             self.store.set_status(node.name, node.output, "pending_human",
-                                  by=node.review["agent"], note="review budget exhausted")
+                                  by=escalated_by, note="iteration budget exhausted")
             decision = interrupt({
                 "pipeline": node.name,
-                "reason": "review budget exhausted",
-                "notes": self._notes.get(node.name, ""),
+                "reason": "iteration budget exhausted",
+                "notes": self._notes.get(node.name, "")[:1000],
                 "options": ["approve", "reject"],
             })
             if str(decision).lower().startswith("approve"):
@@ -214,14 +263,26 @@ class GraphBuilder:
         sub.add_edge(START, "check_deps")
         sub.add_conditional_edges("check_deps", deps_router,
                                   {"produce": "produce", "blocked": END})
+        has_verify = bool(node.verify) and not self.skip_verify
+        if node.review or has_verify:
+            sub.add_node("escalate", self._make_escalate(node))
+            sub.add_edge("escalate", "gate")
+        if has_verify:
+            sub.add_node("verify", self._make_verify(node))
+            sub.add_conditional_edges("verify", self._route_after_verify(node),
+                                      {"gate": "gate", "produce": "produce",
+                                       "escalate": "escalate"})
         if node.review:
             sub.add_node("review", self._make_review(node))
-            sub.add_node("escalate", self._make_escalate(node))
             sub.add_edge("produce", "review")
             sub.add_conditional_edges("review", self._route_after_review(node),
                                       {"gate": "gate", "produce": "produce",
+                                       "verify": "verify", "escalate": "escalate"}
+                                      if has_verify else
+                                      {"gate": "gate", "produce": "produce",
                                        "escalate": "escalate"})
-            sub.add_edge("escalate", "gate")
+        elif has_verify:
+            sub.add_edge("produce", "verify")
         else:
             sub.add_edge("produce", "gate")
         sub.add_edge("gate", END)

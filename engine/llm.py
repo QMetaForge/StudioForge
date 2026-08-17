@@ -43,6 +43,17 @@ class StubLLM(BaseLLM):
         digest = hashlib.sha256((system + prompt).encode()).hexdigest()[:8]
         if "You are the Critic" in system:
             return "VERDICT: APPROVED\nConsistent with upstream artifacts (stub review)."
+        if "===FILE:" in prompt:  # files-mode contract requested
+            return textwrap.dedent(f"""\
+                Stub file output {digest}.
+                ===FILE: STUB.md===
+                # stub artifact {digest}
+                Real files appear here in non-stub mode.
+                ===END===
+                ===FILE: smoke.test.mjs===
+                console.log("stub smoke ok");
+                ===END===
+                """)
         role_line = system.splitlines()[0] if system else "agent"
         return textwrap.dedent(f"""\
             <!-- stub output {digest} -->

@@ -28,7 +28,9 @@ ROOT = Path(__file__).parent
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("scenario", type=Path)
-    ap.add_argument("--brief", required=True)
+    ap.add_argument("--brief")
+    ap.add_argument("--project-file", type=Path,
+                    help="project.yaml spec; overrides --brief")
     ap.add_argument("--run-dir", type=Path, default=ROOT / "artifacts" / "default")
     ap.add_argument("--project", default="project-1")
     ap.add_argument("--thread", default="run-1")
@@ -37,7 +39,17 @@ def main() -> None:
                     help="resume a run stopped on interrupt (human gate / escalation)")
     ap.add_argument("--no-knowledge", action="store_true",
                     help="skip graphify indexing on approved artifacts")
+    ap.add_argument("--no-verify", action="store_true",
+                    help="skip verify (build/test) steps — e.g. for stub runs")
     args = ap.parse_args()
+
+    if args.project_file:
+        from engine.project import load_project, render_brief
+        spec = load_project(args.project_file)
+        args.brief = render_brief(spec)
+        args.project = spec.get("project", args.project)
+    if not args.brief and not args.resume:
+        ap.error("either --brief or --project-file is required")
 
     scenario = load_scenario(args.scenario)
     store = ArtifactStore(args.run_dir)
@@ -51,7 +63,9 @@ def main() -> None:
         knowledge = KnowledgeService(args.run_dir, bus, project_id=args.project)
         bus.subscribe(knowledge.on_event)
 
-    builder = GraphBuilder(scenario, store, llm, ROOT / "prompts", bus, args.project)
+    builder = GraphBuilder(scenario, store, llm, ROOT / "prompts", bus, args.project,
+                           workspace_root=args.run_dir / "workspace",
+                           skip_verify=args.no_verify)
     conn = sqlite3.connect(args.run_dir / "checkpoints.sqlite", check_same_thread=False)
     app = builder.build().compile(checkpointer=SqliteSaver(conn))
     config = {"configurable": {"thread_id": args.thread}}

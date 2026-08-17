@@ -1,0 +1,83 @@
+scenario: product_studio
+
+# Полный продуктовый конвейер: имя+концепция -> айдентика -> дизайн игры ->
+# игра (verify-loop) || лендинг -> UGC-сценарии -> раскадровки -> higgsfield-задания.
+# Порядок: сначала нейминг и стиль — игра и сайт наследуют брендбук.
+
+pipelines:
+  naming:
+    agent: brand_strategist
+    task: >
+      Придумай имя игры и зафиксируй концепцию позиционирования.
+    output: concept
+    review: {agent: critic}
+    gate: human            # имя утверждает человек — от него зависит всё
+
+  brand_identity:
+    agent: brand_designer
+    task: >
+      Создай брендбук и логотип по утверждённой концепции.
+    output: brandbook
+    depends_on: naming
+    mode: files
+    workspace: brand
+    review: {agent: critic}
+
+  game_design:
+    agent: game_designer
+    task: Создай game design document по концепции.
+    output: gdd
+    depends_on: naming
+    review: {agent: critic}
+
+  game_dev:
+    agent: game_developer
+    task: >
+      Реализуй играбельную web-версию по GDD и брендбуку.
+    output: build-notes
+    depends_on: [game_design, brand_identity]
+    mode: files
+    workspace: game
+    budget: 3
+    verify:
+      command: "node smoke.test.mjs"
+      workdir: game
+
+  landing:
+    agent: landing_developer
+    task: >
+      Сделай продающий лендинг (Next.js static export) в стиле брендбука,
+      с встроенной игрой (iframe на build игры).
+    output: landing-notes
+    depends_on: [brand_identity, game_dev]
+    mode: files
+    workspace: landing
+    budget: 3
+    verify:
+      command: "node smoke.test.mjs"
+      workdir: landing
+
+  ugc_scripts:
+    agent: ugc_director
+    task: >
+      Напиши сценарии трёх UGC-видео (talking head + геймплей) по хуку из
+      маркетинг-секции брифа.
+    output: scripts
+    depends_on: [naming, brand_identity]
+    review: {agent: critic}
+
+  storyboards:
+    agent: storyboarder
+    task: Сделай раскадровки для каждого UGC-сценария.
+    output: boards
+    depends_on: ugc_scripts
+
+  media_tasks:
+    agent: prompt_engineer
+    task: >
+      Преобразуй раскадровки и брендбук в готовые задания для генерации
+      (higgsfield): изображения key art/баннеров и видео-шоты UGC.
+    output: tasks
+    depends_on: [storyboards, brand_identity]
+    mode: files
+    workspace: media
