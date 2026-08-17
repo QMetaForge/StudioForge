@@ -64,12 +64,15 @@ class ClaudeCodeLLM(BaseLLM):
 
     def __init__(self, model: "str | None" = None,
                  allowed_tools: "list[str] | None" = None,
-                 timeout: int = 1800):
+                 timeout: int = 1800, cwd: "Path | str | None" = None):
         if not shutil.which("claude"):
             raise FileNotFoundError("claude CLI not found in PATH")
         self.model = model
         self.allowed_tools = allowed_tools or []
         self.timeout = timeout
+        # cwd = project home: sessions belong to the project workspace, so
+        # visualizers watching that workspace (Pixel Agents) see the agents
+        self.cwd = str(cwd) if cwd else None
         self.usage = {"calls": 0}
 
     def complete(self, system: str, prompt: str) -> str:
@@ -82,7 +85,7 @@ class ClaudeCodeLLM(BaseLLM):
         else:
             cmd += ["--tools", ""]  # pure generation: no tool loop
         result = subprocess.run(cmd, input=prompt, capture_output=True,
-                                text=True, timeout=self.timeout)
+                                text=True, timeout=self.timeout, cwd=self.cwd)
         self.usage["calls"] += 1
         if result.returncode != 0:
             raise RuntimeError(f"claude -p failed: {result.stderr[-500:]}")

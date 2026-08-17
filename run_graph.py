@@ -77,7 +77,9 @@ def main() -> None:
     backend = "stub" if args.stub else args.llm
     kwargs = {}
     if backend in ("auto", "claude-code"):
-        kwargs = {"model": args.model, "allowed_tools": args.allow_tools}
+        # cwd=project home: subagent sessions belong to the project workspace,
+        # so `npx pixel-agents` started there sees them as characters
+        kwargs = {"model": args.model, "allowed_tools": args.allow_tools, "cwd": out}
     from engine.llm import LoggingLLM
     llm = LoggingLLM(make_llm(backend, **kwargs), out / "logs")
 

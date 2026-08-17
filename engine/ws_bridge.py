@@ -15,9 +15,14 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import functools
+import http.server
+import threading
 from pathlib import Path
 
 import websockets
+
+VIEWER_DIR = Path(__file__).parent.parent / "viewer"
 
 
 class Bridge:
@@ -60,9 +65,19 @@ async def main() -> None:
     ap.add_argument("--log", type=Path, required=True)
     ap.add_argument("--host", default="127.0.0.1")
     ap.add_argument("--port", type=int, default=8765)
+    ap.add_argument("--viewer", action="store_true",
+                    help="также поднять офис-визуализатор на http://<host>:<port+1>")
     args = ap.parse_args()
 
     bridge = Bridge(args.log)
+    if args.viewer:
+        http_port = args.port + 1
+        handler = functools.partial(http.server.SimpleHTTPRequestHandler,
+                                    directory=str(VIEWER_DIR))
+        server = http.server.ThreadingHTTPServer((args.host, http_port), handler)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        print(f"🏢 office viewer: http://{args.host}:{http_port}/office.html"
+              f"?ws=ws://{args.host}:{args.port}")
     async with websockets.serve(bridge.handler, args.host, args.port):
         print(f"studio event bridge on ws://{args.host}:{args.port} (log: {args.log})")
         await bridge.tail()

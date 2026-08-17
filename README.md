@@ -151,6 +151,37 @@ open ~/git/chromadrop/graphify-out/graph.html
 .venv/bin/graphify explain "Chromadrop" --graph ~/git/chromadrop/graphify-out/graph.json
 ```
 
+## Мультяшный офис
+
+Два варианта:
+
+**1. Свой viewer (встроен, работает сразу).** Canvas-офис поверх Studio Event
+Protocol: комнаты = пайплайны, агенты-эмодзи ходят к столам/станциям
+(verify → Build rig, graphify → Library), думают, ждут человека с ❓,
+падают с ⚠️, апрувы ✅. Архитектура three.js-ready: мир в world-координатах
+(тайлы), Sim отделена от рендера — миграция на WebGL = замена класса
+`CanvasRenderer`, мир и симуляция не трогаются.
+
+```bash
+.venv/bin/python -m engine.ws_bridge --log ~/git/chromadrop/events.jsonl \
+  --port 8765 --viewer
+open "http://127.0.0.1:8766/office.html?ws=ws://127.0.0.1:8765"
+# replay всей истории + live; работает и во время прогона, и после
+```
+
+**2. Pixel Agents (пиксель-арт, сторонний).** Наши субагенты — это headless
+Claude Code-сессии, и они стартуют с cwd = папка проекта, поэтому:
+
+```bash
+cd ~/git/chromadrop && npx pixel-agents
+# открой URL с ?token=, в Settings разреши установку hooks (один раз),
+# затем запусти конвейер — агенты появятся персонажами в офисе
+```
+
+Ограничение Pixel Agents: персонажи анонимные (он не знает наших ролей),
+именованные департаменты/станции — это наш viewer или форк с
+`integrations/pixel-agents/StudioProvider.ts`.
+
 ## Справочник CLI
 
 `run_graph.py <scenario.yaml> [flags]`:

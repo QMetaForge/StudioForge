@@ -1,0 +1,181 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<title>Studio Office</title>
+<style>
+  html,body{margin:0;height:100%;background:#101418;color:#cfd8dc;font:13px/1.4 ui-monospace,Menlo,monospace}
+  #hud{position:fixed;top:8px;left:10px;opacity:.85}
+  #ticker{position:fixed;bottom:0;left:0;right:0;padding:6px 10px;background:#0b0e11cc;white-space:nowrap;overflow:hidden}
+  canvas{display:block;width:100vw;height:100vh}
+  a{color:#7fd1ff}
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<div id="hud">🏢 Studio Office — <span id="status">connecting…</span></div>
+<div id="ticker"></div>
+<script>
+"use strict";
+/* ============================================================================
+   МИР — все координаты в WORLD UNITS (тайлы), ось Y вниз, origin (0,0) слева
+   сверху. Рендер — единственный слой, знающий про пиксели.
+
+   Миграция на three.js: (x, y) мира -> (x, 0, y) на плоскости XZ,
+   OrthographicCamera сверху; заменяется только класс CanvasRenderer
+   (метод draw(scene)), Sim и WORLD не трогаются.
+   ========================================================================= */
+
+const WORLD = {
+  size: {w: 44, h: 26},                       // мир в тайлах
+  rooms: new Map(),                            // pipeline_id -> Room
+  stations: {                                  // общие "приборы" офиса
+    library:     {x: 4,  y: 22, label: "📚 Library (graphify)"},
+    workstation: {x: 16, y: 22, label: "🖥 Build rig (verify)"},
+    media_desk:  {x: 28, y: 22, label: "🎥 Media station"},
+  },
+  roomSlots: [],                               // авто-сетка комнат
+};
+(function makeGrid(){                          // 4x2 сетка комнат 10x8
+  for (let r=0;r<2;r++) for (let c=0;c<4;c++)
+    WORLD.roomSlots.push({x:1+c*11, y:1+r*10, w:10, h:8});
+})();
+
+const ROLE_EMOJI = {
+  brand_strategist:"🧠", brand_designer:"🎨", game_designer:"📐",
+  game_developer:"👨‍💻", landing_developer:"🌐", ugc_director:"🎬",
+  storyboarder:"🖼️", prompt_engineer:"✍️", critic:"🧐",
+  creative_director:"🧑‍💼", art_director:"🎨", developer:"👨‍💻",
+  marketer:"📈", knowledge_service:"📚", human:"🙋",
+};
+const TOOL_STATION = {graphify:"library", verify:"workstation",
+                      image_generation:"media_desk", video:"media_desk"};
+
+function room(id){
+  if (!WORLD.rooms.has(id)){
+    const slot = WORLD.roomSlots[WORLD.rooms.size % WORLD.roomSlots.length];
+    WORLD.rooms.set(id, {id, ...slot, active:false, done:false, desks:0});
+  }
+  return WORLD.rooms.get(id);
+}
+
+/* ============================ СИМУЛЯЦИЯ ================================== */
+class Agent {
+  constructor(id, roomId){
+    this.id = id; this.emoji = ROLE_EMOJI[id] || "🧑‍💻";
+    this.roomId = roomId;
+    const r = room(roomId), slot = r.desks++;
+    this.desk = {x: r.x+2+(slot%3)*3, y: r.y+2+Math.floor(slot/3)*3};
+    this.pos = {x: r.x+r.w/2, y: WORLD.size.h-1};   // входит "снизу"
+    this.target = {...this.desk};
+    this.state = "walk"; this.bubble = ""; this.bubbleT = 0;
+  }
+  goto(p, state){ this.target = {x:p.x, y:p.y}; this.state = "walk";
+                  this.nextState = state || "work"; }
+  say(s, ms=4000){ this.bubble = s; this.bubbleT = performance.now()+ms; }
+  update(dt){
+    const dx=this.target.x-this.pos.x, dy=this.target.y-this.pos.y;
+    const d=Math.hypot(dx,dy);
+    if (d>0.05){ const v=6*dt/Math.max(d,1e-6);
+      this.pos.x+=dx*Math.min(1,v); this.pos.y+=dy*Math.min(1,v); }
+    else if (this.state==="walk") this.state = this.nextState || "idle";
+    if (this.bubble && performance.now()>this.bubbleT) this.bubble="";
+  }
+}
+
+class Sim {
+  constructor(){ this.agents = new Map(); this.t = 0; }
+  agent(id, roomId){
+    if (!this.agents.has(id)) this.agents.set(id, new Agent(id, roomId||"office"));
+    return this.agents.get(id);
+  }
+  onEvent(e){
+    const p = e.pipeline_id || "office";
+    switch(e.type){
+      case "pipeline.started":  room(p).active = true; break;
+      case "pipeline.finished": { const r=room(p); r.active=false;
+        r.done = (e.payload.status!=="rejected"); break; }
+      case "agent.spawned":     this.agent(e.agent_id, p); break;
+      case "agent.assigned": {  const a=this.agent(e.agent_id,p); a.goto(a.desk,"idle"); break; }
+      case "agent.started":
+      case "agent.thinking": {  const a=this.agent(e.agent_id,p); a.goto(a.desk,"work"); break; }
+      case "tool.started": {    const a=this.agent(e.agent_id,p);
+        const st = WORLD.stations[TOOL_STATION[e.payload.tool]||"workstation"];
+        a.goto(st,"work"); a.say("🔧 "+(e.payload.tool||"tool")); break; }
+      case "tool.finished": {   const a=this.agent(e.agent_id,p); a.goto(a.desk,"idle"); break; }
+      case "tool.failed": {     const a=this.agent(e.agent_id,p); a.state="fail"; a.say("⚠️"); break; }
+      case "agent.waiting": {   const a=this.agent(e.agent_id,p); a.state="wait"; a.say("❓ нужен человек",99999); break; }
+      case "review.started": {  const a=this.agent(e.agent_id,p); a.goto(a.desk,"work"); a.say("🔎 review"); break; }
+      case "review.approved": { const a=this.agent(e.agent_id,p); a.say("✅"); break; }
+      case "review.rejected": { const a=this.agent(e.agent_id,p); a.say("❌ доработать"); break; }
+      case "artifact.approved": { const a=this.agents.get(e.agent_id); if(a) a.say("✅ "+(e.payload.artifact||"")); break; }
+      case "agent.failed": {    const a=this.agent(e.agent_id,p); a.state="fail"; a.say("⚠️"); break; }
+      case "agent.finished": {  const a=this.agent(e.agent_id,p); a.state="idle"; break; }
+    }
+  }
+  update(dt){ this.t+=dt; for (const a of this.agents.values()) a.update(dt); }
+}
+
+/* ============================ РЕНДЕР (Canvas 2D) =========================
+   Единственный слой в пикселях. camera: world->screen. three.js-версия
+   реализует тот же интерфейс draw(sim). */
+class CanvasRenderer {
+  constructor(canvas){ this.cv=canvas; this.cx=canvas.getContext("2d");
+    addEventListener("resize",()=>this.fit()); this.fit(); }
+  fit(){ this.cv.width=innerWidth*devicePixelRatio; this.cv.height=innerHeight*devicePixelRatio;
+    const sx=this.cv.width/WORLD.size.w, sy=this.cv.height/WORLD.size.h;
+    this.scale=Math.min(sx,sy);
+    this.off={x:(this.cv.width-WORLD.size.w*this.scale)/2,
+              y:(this.cv.height-WORLD.size.h*this.scale)/2}; }
+  s(p){ return {x:this.off.x+p.x*this.scale, y:this.off.y+p.y*this.scale}; }
+  draw(sim){
+    const g=this.cx; g.fillStyle="#101418"; g.fillRect(0,0,this.cv.width,this.cv.height);
+    const u=this.scale;
+    for (const r of WORLD.rooms.values()){
+      const p=this.s(r);
+      g.fillStyle = r.done ? "#12331f" : r.active ? "#1a2733" : "#161b21";
+      g.strokeStyle = r.active ? "#4fc3f7" : "#2c3540";
+      g.lineWidth=Math.max(1,u*0.08);
+      g.fillRect(p.x,p.y,r.w*u,r.h*u); g.strokeRect(p.x,p.y,r.w*u,r.h*u);
+      g.fillStyle="#90a4ae"; g.font=`${u*0.55}px ui-monospace`;
+      g.fillText((r.done?"✅ ":"")+r.id, p.x+u*0.3, p.y+u*0.8);
+    }
+    g.font=`${u*0.5}px ui-monospace`; g.fillStyle="#607d8b";
+    for (const st of Object.values(WORLD.stations)){
+      const p=this.s(st); g.fillText(st.label,p.x,p.y);
+    }
+    for (const a of sim.agents.values()){
+      const p=this.s(a.pos);
+      const bob = a.state==="work" ? Math.sin(sim.t*8+p.x)*u*0.06 : 0;
+      g.font=`${u*1.1}px serif`; g.fillText(a.emoji, p.x-u*0.5, p.y+bob);
+      g.font=`${u*0.42}px ui-monospace`; g.fillStyle="#78909c";
+      g.fillText(a.id, p.x-u*0.9, p.y+u*0.7); g.fillStyle="#607d8b";
+      if (a.state==="work"){ const dots=".".repeat(1+Math.floor(sim.t*3)%3);
+        g.fillText(dots, p.x+u*0.6, p.y-u*0.5); }
+      if (a.bubble){ g.fillStyle="#eceff1";
+        g.fillText(a.bubble, p.x-u*0.5, p.y-u*0.9); g.fillStyle="#607d8b"; }
+    }
+  }
+}
+
+/* ============================ ПОДКЛЮЧЕНИЕ ================================ */
+const sim = new Sim();
+const renderer = new CanvasRenderer(document.getElementById("c"));
+const ticker = document.getElementById("ticker");
+const wsUrl = new URLSearchParams(location.search).get("ws") || "ws://127.0.0.1:8765";
+function connect(){
+  const ws = new WebSocket(wsUrl);
+  ws.onopen  = () => status("live: "+wsUrl);
+  ws.onclose = () => { status("reconnect…"); setTimeout(connect, 2000); };
+  ws.onmessage = m => { const e = JSON.parse(m.data); sim.onEvent(e);
+    ticker.textContent = `[${e.timestamp}] ${e.type} ${e.agent_id||""} ` +
+                         `${e.payload.tool||e.payload.artifact||""}  |  ${ticker.textContent}`.slice(0,600); };
+}
+function status(s){ document.getElementById("status").textContent = s; }
+connect();
+let last = performance.now();
+(function loop(now){ sim.update(Math.min((now-last)/1000,.1)); last=now;
+  renderer.draw(sim); requestAnimationFrame(loop); })(last);
+</script>
+</body>
+</html>
