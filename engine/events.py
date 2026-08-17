@@ -96,7 +96,8 @@ def console_sink(event: StudioEvent) -> None:
         extra = f" tool={event.payload['tool']}"
     if event.payload.get("artifact"):
         extra += f" artifact={event.payload['artifact']}"
-    print(f"  ⚡ {event.type:<20} {who}{extra}")
+    stamp = time.strftime("%H:%M:%S")
+    print(f"[{stamp}] ⚡ {event.type:<20} {who}{extra}", flush=True)
 
 
 class JsonlSink:
@@ -109,6 +110,20 @@ class JsonlSink:
     def __call__(self, event: StudioEvent) -> None:
         with self.path.open("a") as f:
             f.write(event.to_json() + "\n")
+
+
+class TextLogSink:
+    """Human-readable event lines appended to a log file (same format as console)."""
+
+    def __init__(self, path: Path):
+        self.path = Path(path)
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+
+    def __call__(self, event: StudioEvent) -> None:
+        who = event.agent_id or event.pipeline_id or event.project_id
+        with self.path.open("a") as f:
+            f.write(f"[{time.strftime('%H:%M:%S')}] ⚡ {event.type:<20} {who} "
+                    f"{json.dumps(event.payload, ensure_ascii=False)[:300]}\n")
 
 
 class WebSocketSink:

@@ -18,6 +18,8 @@ import hashlib
 import shutil
 import subprocess
 import textwrap
+import time
+from pathlib import Path
 
 
 class BaseLLM:
@@ -140,6 +142,46 @@ class StubLLM(BaseLLM):
             ## Received context
             {prompt[:400]}
             """)
+
+
+class LoggingLLM(BaseLLM):
+    """Wraps any backend: timings to console + <project>/logs/run.log,
+    full system/prompt/response of every call to <project>/logs/calls/NNNN.md."""
+
+    def __init__(self, inner: BaseLLM, log_root: Path):
+        self.inner = inner
+        self.name = inner.name
+        self.log_root = Path(log_root)
+        (self.log_root / "calls").mkdir(parents=True, exist_ok=True)
+        self._n = 0
+
+    @property
+    def usage(self):
+        return self.inner.usage
+
+    def _log(self, line: str) -> None:
+        msg = f"[{time.strftime('%H:%M:%S')}] {line}"
+        print(msg, flush=True)
+        with (self.log_root / "run.log").open("a") as f:
+            f.write(msg + "\n")
+
+    def complete(self, system: str, prompt: str) -> str:
+        self._n += 1
+        role = (system.splitlines()[0][:70] if system else "?")
+        self._log(f"llm#{self._n:03d} ▶ {self.inner.name} | {role} | prompt {len(prompt)} chars")
+        start = time.time()
+        try:
+            out = self.inner.complete(system, prompt)
+        except Exception as e:
+            self._log(f"llm#{self._n:03d} ✖ FAILED after {time.time() - start:.0f}s: {e}")
+            raise
+        elapsed = time.time() - start
+        dump = self.log_root / "calls" / f"{self._n:04d}.md"
+        dump.write_text(f"# call {self._n} | {role} | {elapsed:.0f}s\n\n"
+                        f"## system\n\n{system}\n\n## prompt\n\n{prompt}\n\n"
+                        f"## response\n\n{out}\n")
+        self._log(f"llm#{self._n:03d} ✔ {elapsed:.0f}s -> {len(out)} chars (logs/calls/{dump.name})")
+        return out
 
 
 def make_llm(backend: str = "auto", **kwargs) -> BaseLLM:

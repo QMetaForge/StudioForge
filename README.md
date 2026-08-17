@@ -131,17 +131,54 @@ open artifacts/demo/graphify-out/graph.html
 `workspace/` — код и файлы; `events.jsonl` — полная история; `graphify-out/` —
 граф знаний (обновляется после каждого прогона по approved-артефактам).
 
-## Смотреть процесс и граф
+## Логи и realtime-наблюдение
+
+Всё пишется в папку проекта, наблюдать можно четырьмя способами:
 
 ```bash
-open ~/git/chromadrop/graphify-out/graph.html        # интерактивный knowledge graph
-.venv/bin/graphify explain "Chromadrop" --graph ~/git/chromadrop/graphify-out/graph.json
-
+# 1. Консоль запущенного процесса: [HH:MM:SS] ⚡ события + llm#NNN ▶/✔ тайминги
+# 2. Единый лог (события + LLM-вызовы с длительностями), живой tail:
+tail -f ~/git/chromadrop/logs/run.log
+# 3. Полные system/prompt/response КАЖДОГО вызова агента:
+ls ~/git/chromadrop/logs/calls/          # 0001.md, 0002.md, ...
+# 4. Машиночитаемый поток для визуализаторов:
+tail -f ~/git/chromadrop/events.jsonl
 .venv/bin/python -m engine.ws_bridge --log ~/git/chromadrop/events.jsonl --port 8765
-# ws://127.0.0.1:8765 — replay + live поток событий (сюда подключается
-# Pixel Agents provider; пока UI-форк не собран — любой ws-клиент)
-tail -f ~/git/chromadrop/events.jsonl                # или просто так
+#   ws://127.0.0.1:8765 — replay + live (сюда подключается Pixel Agents provider)
+
+# Knowledge graph (после прогона):
+open ~/git/chromadrop/graphify-out/graph.html
+.venv/bin/graphify explain "Chromadrop" --graph ~/git/chromadrop/graphify-out/graph.json
 ```
+
+## Справочник CLI
+
+`run_graph.py <scenario.yaml> [flags]`:
+
+| Флаг | Значение |
+|---|---|
+| `--project-file P` | project.yaml: бриф + `output:` (папка проекта) + имя проекта |
+| `--brief "..."` | бриф строкой (альтернатива project-file) |
+| `--run-dir DIR` | явная папка проекта; приоритет над `output:`; дефолт `~/StudioProjects/<project>` |
+| `--thread ID` | id прогона в checkpoints.sqlite (default `run-1`); тот же id = продолжение |
+| `--llm auto\|claude-code\|codex\|api\|stub` | backend; `auto`: claude-code → api → stub |
+| `--model M` | модель для claude-code (`claude --model`) |
+| `--allow-tools PAT` | allowlist инструментов headless-сессий, напр. `'mcp__higgsfield__*'`; повторяемый |
+| `--resume approve\|reject` | ручное решение по ожидающему гейту/эскалации |
+| `--yes` | автопилот: продолжить, все гейты/эскалации approve, до финала |
+| `--no-verify` | пропустить build/test-петли |
+| `--no-knowledge` | не индексировать graphify |
+| `--stub` | алиас `--llm stub` |
+
+Поведение без `--resume`/`--yes`: новый тред — новый прогон; тред на гейте —
+печатает, чего ждёт, и выходит; тред, прерванный не на гейте — продолжает
+с checkpoint'а. `engine/ws_bridge.py`: `--log <events.jsonl> --host --port`.
+Легаси-раннер `run.py` (без LangGraph): `--brief --run-dir --stub --yes`.
+
+Настройки не в CLI: `project.yaml` (спека: deliverables, стиль, бюджеты
+итераций — `budget` на узел из `budgets:` пока проставляется в сценарии),
+`scenarios/*.yaml` (DAG: `agent, task, depends_on, review, verify, gate,
+mode, workspace, budget`), `prompts/<role>.md` (роли агентов).
 
 ## Product Studio: от project.yaml до игры + лендинга + промо
 

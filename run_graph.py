@@ -18,7 +18,7 @@ from langgraph.checkpoint.sqlite import SqliteSaver
 from langgraph.types import Command
 
 from engine.artifacts import ArtifactStore
-from engine.events import EventBus, JsonlSink, console_sink
+from engine.events import EventBus, JsonlSink, TextLogSink, console_sink
 from engine.graph import GraphBuilder
 from engine.knowledge import KnowledgeService
 from engine.llm import make_llm
@@ -78,11 +78,13 @@ def main() -> None:
     kwargs = {}
     if backend in ("auto", "claude-code"):
         kwargs = {"model": args.model, "allowed_tools": args.allow_tools}
-    llm = make_llm(backend, **kwargs)
+    from engine.llm import LoggingLLM
+    llm = LoggingLLM(make_llm(backend, **kwargs), out / "logs")
 
     bus = EventBus()
     bus.subscribe(console_sink)
     bus.subscribe(JsonlSink(out / "events.jsonl"))
+    bus.subscribe(TextLogSink(out / "logs" / "run.log"))
     knowledge = None
     if not args.no_knowledge:
         knowledge = KnowledgeService(out, bus, project_id=args.project)
