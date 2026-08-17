@@ -1,8 +1,88 @@
 * { margin: 0; box-sizing: border-box; }
 html, body { height: 100%; }
 body {
-  background: #101418;
-  color: #cfd8dc;
-  font: 13px/1.45 ui-monospace, Menlo, monospace;
+  background: #0b0f12;
+  color: #c8d3da;
+  font: 13px/1.5 ui-monospace, "SF Mono", Menlo, monospace;
   overflow: hidden;
 }
+
+:root {
+  --bg: #0b0f12;
+  --panel: #10161b;
+  --border: #24303a;
+  --dim: #5c7280;
+  --fg: #c8d3da;
+  --accent: #4fc3f7;
+  --ok: #6ee08a;
+  --warn: #ffb74d;
+  --err: #ef7a70;
+  --think: #b39ddb;
+}
+
+.panel {
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  overflow: hidden;
+}
+.panel > .title {
+  padding: 5px 10px;
+  color: var(--dim);
+  border-bottom: 1px solid var(--border);
+  letter-spacing: .04em;
+  flex: none;
+  user-select: none;
+}
+.panel > .body { overflow-y: auto; min-height: 0; flex: 1; }
+
+.row { padding: 6px 10px; border-bottom: 1px solid #161e25; cursor: pointer; }
+.row:hover { background: #151d24; }
+.row.sel { background: #17222b; box-shadow: inset 2px 0 0 var(--accent); }
+
+.st-running  { color: var(--accent); }
+.st-done     { color: var(--ok); }
+.st-blocked  { color: var(--dim); }
+.st-pending  { color: var(--dim); }
+.st-rejected { color: var(--err); }
+.st-needs_human { color: var(--warn); }
+
+.ag-working, .ag-review { color: var(--accent); }
+.ag-thinking { color: var(--think); }
+.ag-tool     { color: var(--warn); }
+.ag-waiting  { color: var(--warn); }
+.ag-failed   { color: var(--err); }
+.ag-done     { color: var(--ok); }
+.ag-spawned  { color: var(--dim); }
+
+.thinking-box {
+  background: #0d1319;
+  border-left: 2px solid var(--think);
+  color: #a5b8c6;
+  padding: 6px 8px;
+  margin: 6px 0 2px;
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-size: 12px;
+  max-height: 130px;
+  overflow-y: auto;
+}
+.kbd {
+  border: 1px solid var(--border); border-radius: 4px;
+  padding: 0 5px; color: var(--dim); font-size: 11px;
+}
+input.filter {
+  background: #0d1319; border: 1px solid var(--border); border-radius: 4px;
+  color: var(--fg); font: inherit; padding: 3px 8px; width: 100%;
+  outline: none;
+}
+input.filter:focus { border-color: var(--accent); }
+pre.json {
+  white-space: pre-wrap; word-break: break-word;
+  color: #9fb3c8; font-size: 12px; padding: 8px 10px;
+}
+a { color: var(--accent); text-decoration: none; }
+.badge { font-size: 11px; color: var(--dim); }

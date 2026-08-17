@@ -1,39 +1,185 @@
 "use client";
-import { useMemo, useState } from "react";
-import { Sim } from "@/lib/sim";
+/** Terminal-style dashboard. Everything is clickable:
+ *  pipeline -> filters agents/events; agent -> expanded card with the live
+ *  model stream; event -> full JSON. The office toy view lives at /office. */
+
+import { useMemo, useReducer, useState } from "react";
+import { StudioEvent, ROLE_EMOJI } from "@/lib/protocol";
+import { emptyState, applyEvent, PipelineInfo, AgentInfo } from "@/lib/store";
 import { useEventStream } from "@/lib/useEventStream";
-import OfficeCanvas from "@/components/OfficeCanvas";
-import AgentSidebar from "@/components/AgentSidebar";
-import EventTicker from "@/components/EventTicker";
+
+const PIPE_GLYPH: Record<string, string> = {
+  pending: "○", running: "◐", blocked: "◌", done: "●",
+  rejected: "✕", needs_human: "◑",
+};
+const PIPE_LABEL: Record<string, string> = {
+  pending: "в очереди", running: "выполняется", blocked: "заблокирован",
+  done: "готов", rejected: "отклонён", needs_human: "ждёт человека",
+};
+const AGENT_LABEL: Record<string, string> = {
+  spawned: "появился", working: "работает", thinking: "думает",
+  tool: "инструмент", waiting: "ждёт человека", failed: "ошибка",
+  review: "ревью", done: "готов",
+};
+
+function ago(since: number) {
+  const s = Math.max(0, Math.floor((Date.now() - since) / 1000));
+  return s < 60 ? `${s}s` : `${Math.floor(s / 60)}m${s % 60}s`;
+}
+
+function PipelineRow({ p, sel, onClick }: { p: PipelineInfo; sel: boolean; onClick: () => void }) {
+  return (
+    <div className={"row" + (sel ? " sel" : "")} onClick={onClick}>
+      <span className={"st-" + p.status}>{PIPE_GLYPH[p.status]} </span>
+      <b>{p.id}</b>
+      <span className="badge"> · {PIPE_LABEL[p.status]}</span>
+      {p.artifact && <div className="badge">📄 {p.artifact}</div>}
+      {p.files.length > 0 && <div className="badge">🗂 {p.files.length} файл(ов)</div>}
+    </div>
+  );
+}
+
+function AgentCard({ a, open, onClick }: { a: AgentInfo; open: boolean; onClick: () => void }) {
+  return (
+    <div className={"row" + (open ? " sel" : "")} onClick={onClick}>
+      <div style={{ display: "flex", gap: 8, alignItems: "baseline" }}>
+        <span>{ROLE_EMOJI[a.id] ?? "🤖"}</span>
+        <b>{a.id}</b>
+        <span className={"ag-" + a.state}>{AGENT_LABEL[a.state] ?? a.state}</span>
+        <span className="badge" style={{ marginLeft: "auto" }}>{ago(a.since)} · {a.pipeline}</span>
+      </div>
+      <div className="badge" style={{ marginTop: 2 }}>{a.detail}</div>
+      {(open || a.state === "thinking") && a.thinking && (
+        <div className="thinking-box">💭 {open ? a.thinking : "…" + a.thinking.slice(-220)}</div>
+      )}
+    </div>
+  );
+}
 
 export default function Page() {
-  const sim = useMemo(() => new Sim(), []);
-  const [tick, setTick] = useState(0);
-  const { status, recent } = useEventStream((e) => {
-    sim.onEvent(e);
-    setTick((t) => t + 1);      // canvas has its own RAF; this refreshes React panels
-  });
+  const stateRef = useMemo(emptyState, []);
+  const [, bump] = useReducer((x: number) => x + 1, 0);
+  const { status } = useEventStream((e: StudioEvent) => { applyEvent(stateRef, e); bump(); });
+
+  const [pipeSel, setPipeSel] = useState<string | null>(null);
+  const [agentSel, setAgentSel] = useState<string | null>(null);
+  const [eventSel, setEventSel] = useState<StudioEvent | null>(null);
+  const [filter, setFilter] = useState("");
+
+  const pipelines = [...stateRef.pipelines.values()];
+  const agents = [...stateRef.agents.values()]
+    .filter((a) => !pipeSel || a.pipeline === pipeSel);
+  const events = stateRef.events.filter((e) => {
+    if (pipeSel && e.pipeline_id !== pipeSel) return false;
+    if (!filter) return true;
+    const hay = `${e.type} ${e.agent_id} ${JSON.stringify(e.payload)}`.toLowerCase();
+    return hay.includes(filter.toLowerCase());
+  }).slice(0, 200);
 
   return (
     <div style={{
-      display: "grid", height: "100vh",
-      gridTemplateColumns: "1fr 340px",
-      gridTemplateRows: "28px 1fr 160px",
-      gridTemplateAreas: `"hud hud" "office agents" "ticker agents"`,
+      display: "grid", height: "100vh", gap: 8, padding: 8,
+      gridTemplateColumns: "230px 1fr 380px",
+      gridTemplateRows: "30px 1fr 220px",
+      gridTemplateAreas: `"hdr hdr hdr" "pipes agents detail" "pipes events detail"`,
     }}>
-      <div style={{ gridArea: "hud", padding: "5px 12px", color: "#78909c",
-                    borderBottom: "1px solid #1f262d" }}>
-        🏢 Studio Office — {status}
+      <div style={{ gridArea: "hdr", display: "flex", alignItems: "center", gap: 14, padding: "0 4px" }}>
+        <b>⏵ studio</b>
+        <span className="badge">{stateRef.project || "—"} / {stateRef.scenario || "—"}</span>
+        <span className="badge">{status}</span>
+        {stateRef.finished && <span className="st-done">✔ завершено: {stateRef.finished.join(", ")}</span>}
+        <span style={{ marginLeft: "auto" }} className="badge">
+          <a href={`/office${typeof window !== "undefined" ? window.location.search : ""}`}>🏢 office view</a>
+        </span>
       </div>
-      <div style={{ gridArea: "office", minWidth: 0, minHeight: 0 }}>
-        <OfficeCanvas sim={sim} />
+
+      <div className="panel" style={{ gridArea: "pipes" }}>
+        <div className="title">PIPELINES — клик = фильтр</div>
+        <div className="body">
+          <div className={"row" + (pipeSel === null ? " sel" : "")} onClick={() => setPipeSel(null)}>
+            ∗ все
+          </div>
+          {pipelines.map((p) => (
+            <PipelineRow key={p.id} p={p} sel={pipeSel === p.id}
+                         onClick={() => setPipeSel(pipeSel === p.id ? null : p.id)} />
+          ))}
+        </div>
       </div>
-      <div style={{ gridArea: "agents", borderLeft: "1px solid #1f262d", minHeight: 0 }}>
-        <AgentSidebar sim={sim} tick={tick} />
+
+      <div className="panel" style={{ gridArea: "agents" }}>
+        <div className="title">AGENTS — клик = развернуть поток модели</div>
+        <div className="body">
+          {agents.length === 0 && <div className="row badge">пока пусто — жду событий…</div>}
+          {agents.map((a) => (
+            <AgentCard key={a.id} a={a} open={agentSel === a.id}
+                       onClick={() => setAgentSel(agentSel === a.id ? null : a.id)} />
+          ))}
+        </div>
       </div>
-      <div style={{ gridArea: "ticker", borderTop: "1px solid #1f262d", minHeight: 0 }}>
-        <EventTicker events={recent} />
+
+      <div className="panel" style={{ gridArea: "events" }}>
+        <div className="title" style={{ display: "flex", gap: 8, alignItems: "center" }}>
+          EVENTS
+          <input className="filter" placeholder="фильтр: тип / агент / текст…"
+                 value={filter} onChange={(e) => setFilter(e.target.value)} />
+        </div>
+        <div className="body">
+          {events.map((e) => (
+            <div key={e.event_id + e.timestamp}
+                 className={"row" + (eventSel === e ? " sel" : "")}
+                 style={{ padding: "3px 10px" }}
+                 onClick={() => setEventSel(eventSel === e ? null : e)}>
+              <span className="badge">{e.timestamp.slice(11, 19)}</span>{" "}
+              <span style={{ color: "var(--accent)" }}>{e.type}</span>{" "}
+              {e.agent_id}
+            </div>
+          ))}
+        </div>
       </div>
+
+      <div className="panel" style={{ gridArea: "detail" }}>
+        <div className="title">DETAIL — {eventSel ? "событие" : agentSel ? "агент" : "проект"}</div>
+        <div className="body">
+          {eventSel ? (
+            <pre className="json">{JSON.stringify(eventSel, null, 2)}</pre>
+          ) : agentSel && stateRef.agents.get(agentSel) ? (
+            <AgentDetail a={stateRef.agents.get(agentSel)!} />
+          ) : (
+            <ProjectDetail state={stateRef} />
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function AgentDetail({ a }: { a: AgentInfo }) {
+  return (
+    <div style={{ padding: 10 }}>
+      <div style={{ fontSize: 16 }}>{ROLE_EMOJI[a.id] ?? "🤖"} <b>{a.id}</b></div>
+      <div className="badge" style={{ margin: "6px 0" }}>
+        пайплайн: {a.pipeline} · статус: {AGENT_LABEL[a.state] ?? a.state} ({ago(a.since)})
+      </div>
+      <div>{a.detail}</div>
+      {a.thinking && (
+        <div className="thinking-box" style={{ maxHeight: "60vh" }}>💭 {a.thinking}</div>
+      )}
+    </div>
+  );
+}
+
+function ProjectDetail({ state }: { state: ReturnType<typeof emptyState> }) {
+  return (
+    <div style={{ padding: 10 }}>
+      <div className="badge">Клик по пайплайну — фильтр; по агенту — его живой поток;
+        по событию — полный JSON.</div>
+      {state.knowledgeGraph && (
+        <div style={{ marginTop: 8 }}>📚 knowledge graph обновлён:<br />
+          <span className="badge">{state.knowledgeGraph}</span></div>
+      )}
+      {state.brief && (
+        <pre className="json" style={{ marginTop: 8 }}>{state.brief.slice(0, 1500)}</pre>
+      )}
     </div>
   );
 }
