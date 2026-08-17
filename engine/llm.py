@@ -25,6 +25,7 @@ import time
 from pathlib import Path
 
 from .context import current_model
+from .sessions import GlobalSessionSlot
 
 
 class BaseLLM:
@@ -67,8 +68,6 @@ class ClaudeCodeLLM(BaseLLM):
     """
     name = "claude-code"
     RETRIES = 3
-    # parallel `claude -p` sessions are flaky above a few at once
-    _semaphore = threading.Semaphore(int(os.environ.get("STUDIO_MAX_SESSIONS", "2")))
 
     def __init__(self, model: "str | None" = None,
                  allowed_tools: "list[str] | None" = None,
@@ -97,7 +96,8 @@ class ClaudeCodeLLM(BaseLLM):
             cmd += ["--allowedTools", ",".join(self.allowed_tools)]
         else:
             cmd += ["--tools", ""]  # pure generation: no tool loop
-        with self._semaphore:
+        # cross-process limit: shared by every project's worker
+        with GlobalSessionSlot():
             proc = subprocess.Popen(cmd, stdin=subprocess.PIPE,
                                     stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                     text=True, cwd=self.cwd)

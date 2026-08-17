@@ -9,10 +9,21 @@ State (checkpoints) lives in <run-dir>/checkpoints.sqlite under --thread,
 so resume continues the same run. Events stream to console + <run-dir>/events.jsonl.
 """
 import argparse
+import json
+import os
 import shutil
 import sqlite3
 import subprocess
+import time
 from pathlib import Path
+
+
+def write_status(out: Path, state: str, thread: str, **extra) -> None:
+    """Machine-readable worker state for the studio control plane."""
+    (out / "status.json").write_text(json.dumps({
+        "state": state, "pid": os.getpid(), "thread": thread,
+        "updated_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        **extra}, ensure_ascii=False, indent=2))
 
 from langgraph.checkpoint.sqlite import SqliteSaver
 from langgraph.types import Command
@@ -185,15 +196,22 @@ def main() -> None:
         bus.emit("project.started", project_id=args.project,
                  scenario_id=scenario.name, brief=args.brief)
 
-    result = app.invoke(payload, config)
-    # autopilot: keep approving interrupts until the graph completes
-    while args.yes and result.get("__interrupt__"):
-        for intr in result["__interrupt__"]:
-            print(f"   [auto-approve] {intr.value.get('pipeline')}: {intr.value.get('reason')}")
-        result = app.invoke(Command(resume="approve"), config)
+    write_status(out, "running", args.thread)
+    try:
+        result = app.invoke(payload, config)
+        # autopilot: keep approving interrupts until the graph completes
+        while args.yes and result.get("__interrupt__"):
+            for intr in result["__interrupt__"]:
+                print(f"   [auto-approve] {intr.value.get('pipeline')}: {intr.value.get('reason')}")
+            result = app.invoke(Command(resume="approve"), config)
+    except BaseException as e:
+        write_status(out, "failed", args.thread, error=str(e)[-500:])
+        raise
 
     interrupts = result.get("__interrupt__", [])
     if interrupts:
+        write_status(out, "waiting_gate", args.thread,
+                     gates=[i.value for i in interrupts])
         print("\n⏸  Run paused, human input required:")
         for intr in interrupts:
             print(f"   - {intr.value}")
@@ -204,6 +222,8 @@ def main() -> None:
                  approved=sorted(result.get("approved", [])))
         if knowledge:
             knowledge.flush()
+        write_status(out, "done", args.thread,
+                     approved=sorted(result.get("approved", [])))
         print(f"\nDone. Approved pipelines: {sorted(result.get('approved', []))}")
     print(f"Project home: {out} | events: {out / 'events.jsonl'}")
     print(f"LLM usage: {llm.usage}")
