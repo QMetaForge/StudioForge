@@ -57,9 +57,21 @@ function AgentCard({ a, open, onClick }: { a: AgentInfo; open: boolean; onClick:
 }
 
 export default function Page() {
-  const stateRef = useMemo(emptyState, []);
+  // multi-project: one DashboardState per project_id from the merged stream
+  const projectsRef = useMemo(() => new Map<string, ReturnType<typeof emptyState>>(), []);
   const [, bump] = useReducer((x: number) => x + 1, 0);
-  const { status } = useEventStream((e: StudioEvent) => { applyEvent(stateRef, e); bump(); });
+  const [projSel, setProjSel] = useState<string | null>(null);
+  const { status } = useEventStream((e: StudioEvent) => {
+    const id = e.project_id || "default";
+    let st = projectsRef.get(id);
+    if (!st) { st = emptyState(); projectsRef.set(id, st); }
+    applyEvent(st, e);
+    bump();
+  });
+  const fallback = useMemo(emptyState, []);
+  const projectIds = [...projectsRef.keys()];
+  const activeProject = projSel ?? projectIds[0] ?? null;
+  const stateRef = (activeProject && projectsRef.get(activeProject)) || fallback;
 
   const [pipeSel, setPipeSel] = useState<string | null>(null);
   const [agentSel, setAgentSel] = useState<string | null>(null);
@@ -85,7 +97,17 @@ export default function Page() {
     }}>
       <div style={{ gridArea: "hdr", display: "flex", alignItems: "center", gap: 14, padding: "0 4px" }}>
         <b>⏵ studio</b>
-        <span className="badge">{stateRef.project || "—"} / {stateRef.scenario || "—"}</span>
+        {projectIds.map((id) => (
+          <span key={id}
+                onClick={() => { setProjSel(id); setPipeSel(null); setAgentSel(null); setEventSel(null); }}
+                style={{ cursor: "pointer", padding: "1px 8px", borderRadius: 4,
+                         border: "1px solid var(--border)",
+                         color: id === activeProject ? "var(--accent)" : "var(--dim)",
+                         background: id === activeProject ? "#152230" : "transparent" }}>
+            {id}
+          </span>
+        ))}
+        <span className="badge">{stateRef.scenario || ""}</span>
         <span className="badge">{status}</span>
         {stateRef.finished && <span className="st-done">✔ завершено: {stateRef.finished.join(", ")}</span>}
         <span style={{ marginLeft: "auto" }} className="badge">

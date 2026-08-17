@@ -12,8 +12,10 @@ export function useEventStream(onEvent: (e: StudioEvent) => void) {
   handler.current = onEvent;
 
   useEffect(() => {
+    // default: studiod aggregate stream (all projects); fall back to a
+    // single-project ws_bridge via ?ws=ws://127.0.0.1:8765
     const url =
-      new URLSearchParams(window.location.search).get("ws") ?? "ws://127.0.0.1:8765";
+      new URLSearchParams(window.location.search).get("ws") ?? "ws://127.0.0.1:8500/ws";
     let ws: WebSocket | null = null;
     let closed = false;
 
