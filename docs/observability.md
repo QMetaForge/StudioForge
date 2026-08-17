@@ -64,3 +64,18 @@ cd ~/git/chromadrop && npx pixel-agents
 именованные департаменты/станции — это наш viewer или форк с
 `integrations/pixel-agents/StudioProvider.ts`.
 
+
+## Graphify: как он теперь реально используется
+
+1. **Чистый индекс**: graphify уважает `.gitignore` проекта — `logs/`,
+   `events.jsonl`, `status.json`, checkpoints исключены (в chromadrop это
+   срезало 241 мусорный узел). Индекс = только артефакты + workspace-код.
+2. **Агенты запрашивают граф**: узлы сценария с
+   `tools: ["Bash(graphify:*)"]` (game_dev, landing) получают в
+   headless-сессии право запускать `graphify explain/path/query`, PATH
+   дополняется `.venv/bin`, а в task автоматически добавляется подсказка,
+   как спрашивать граф перед большими изменениями. Проверено вживую: агент
+   в chromadrop сам вызвал `graphify explain "applyGravity"` и корректно
+   описал call-граф.
+3. **В отчёте проекта** (UI/REST `/projects/{name}/report`) — размер графа
+   и путь к graph.html.

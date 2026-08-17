@@ -3,8 +3,8 @@
 
 import { useEffect, useState } from "react";
 import {
-  ProjectStatus, createProject, getProjectFile, getScenarios,
-  approveProject, rejectProject, runProject, stopProject,
+  ProjectStatus, ProjectReport, createProject, getProjectFile, getReport,
+  getScenarios, approveProject, rejectProject, runProject, stopProject,
 } from "@/lib/api";
 
 const btn: React.CSSProperties = {
@@ -28,6 +28,15 @@ export function ProjectAdmin({ p, onChanged }: { p: ProjectStatus; onChanged: ()
   }, [p.name, st]);   // eslint-disable-line react-hooks/exhaustive-deps
 
   const act = (fn: () => Promise<unknown>) => () => fn().then(onChanged);
+
+  const [report, setReport] = useState<ProjectReport | null>(null);
+  const [view, setView] = useState<{ path: string; content: string } | null>(null);
+  useEffect(() => {
+    getReport(p.name).then(setReport).catch(() => setReport(null));
+  }, [p.name, st]);
+  const openFile = (path: string) =>
+    getProjectFile(p.name, path).then((r) =>
+      r.ok ? setView({ path, content: r.content }) : null);
 
   return (
     <div style={{ padding: 10, display: "flex", flexDirection: "column", gap: 8 }}>
@@ -84,6 +93,67 @@ export function ProjectAdmin({ p, onChanged }: { p: ProjectStatus; onChanged: ()
           </pre>
         </div>
       )}
+
+      {report?.agents && report.agents.length > 0 && (
+        <div>
+          <div className="badge">ОТЧЁТ — агентов работало: {report.agents.length}</div>
+          <div className="badge" style={{ marginTop: 2 }}>
+            {report.agents.map((a) => `${a.id} (${a.events})`).join(" · ")}
+          </div>
+          {report.knowledge && (
+            <div className="badge" style={{ marginTop: 2 }}>
+              📚 knowledge graph: {report.knowledge.nodes} узлов / {report.knowledge.edges} рёбер
+              — open {report.knowledge.html}
+            </div>
+          )}
+        </div>
+      )}
+
+      {report?.artifacts && report.artifacts.length > 0 && (
+        <div>
+          <div className="badge" style={{ margin: "4px 0" }}>АРТЕФАКТЫ — клик = открыть:</div>
+          {report.artifacts.map((a) => (
+            <div key={a.key} className="row" style={{ padding: "3px 6px" }}
+                 onClick={() => openFile(a.path)}>
+              <span className={a.status === "approved" ? "ag-done" : "ag-waiting"}>
+                {a.status === "approved" ? "●" : "◑"}
+              </span>{" "}
+              {a.key} <span className="badge">· {a.by} · v{a.versions}
+              {a.reviewed_by ? ` · ревью: ${a.reviewed_by}` : ""}</span>
+            </div>
+          ))}
+        </div>
+      )}
+
+      {report?.workspace && report.workspace.length > 0 && (
+        <div>
+          <div className="badge" style={{ margin: "4px 0" }}>
+            WORKSPACE — {report.workspace.length} файлов, клик = открыть:
+          </div>
+          <div style={{ maxHeight: 140, overflowY: "auto" }}>
+            {report.workspace.map((f) => (
+              <div key={f} className="row" style={{ padding: "1px 6px" }}
+                   onClick={() => openFile(`workspace/${f}`)}>
+                <span className="badge">{f}</span>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {view && (
+        <div>
+          <div className="badge" style={{ margin: "4px 0", display: "flex" }}>
+            📄 {view.path}
+            <span style={{ marginLeft: "auto", cursor: "pointer" }}
+                  onClick={() => setView(null)}>✕ закрыть</span>
+          </div>
+          <pre className="json" style={{ maxHeight: "40vh", overflowY: "auto",
+                                         border: "1px solid var(--border)", borderRadius: 4 }}>
+            {view.content}
+          </pre>
+        </div>
+      )}
     </div>
   );
 }
@@ -92,6 +162,7 @@ export function NewProjectModal({ onClose, onCreated }: { onClose: () => void; o
   const [scenarios, setScenarios] = useState<string[]>([]);
   const [form, setForm] = useState({ name: "", idea: "", style: "", output: "",
                                      scenario: "product_studio", model: "" });
+  const [autorun, setAutorun] = useState("gated");   // none | stub | gated | auto
   const [err, setErr] = useState("");
   useEffect(() => { getScenarios().then(setScenarios).catch(() => null); }, []);
 
@@ -103,7 +174,11 @@ export function NewProjectModal({ onClose, onCreated }: { onClose: () => void; o
 
   const submit = async () => {
     const r = await createProject(form);
-    if (r.ok) { onCreated(); onClose(); } else setErr(r.error ?? "ошибка");
+    if (!r.ok) { setErr(r.error ?? "ошибка"); return; }
+    if (autorun === "stub") await runProject(form.name, { llm: "stub", yes: true });
+    if (autorun === "gated") await runProject(form.name, { llm: "claude-code" });
+    if (autorun === "auto") await runProject(form.name, { llm: "claude-code", yes: true });
+    onCreated(); onClose();
   };
 
   const input: React.CSSProperties = {
@@ -132,6 +207,12 @@ export function NewProjectModal({ onClose, onCreated }: { onClose: () => void; o
             {["fable", "opus", "sonnet", "haiku"].map((m) => <option key={m} value={m}>{m}</option>)}
           </select>
         </div>
+        <select style={input} value={autorun} onChange={(e) => setAutorun(e.target.value)}>
+          <option value="gated">создать и запустить — с гейтами (рекомендуется)</option>
+          <option value="auto">создать и запустить — автопилот до финала</option>
+          <option value="stub">создать и запустить — stub-проба (бесплатно)</option>
+          <option value="none">только создать</option>
+        </select>
         {err && <div className="ag-failed">{err}</div>}
         <div style={{ display: "flex", gap: 8, justifyContent: "flex-end" }}>
           <button style={btn} onClick={onClose}>отмена</button>

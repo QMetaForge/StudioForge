@@ -18,6 +18,7 @@ class Node:
     verify: "dict | None" = None      # {command, workdir?} — build/test loop
     gate: "str | None" = None         # "human" -> requires approval before dependents run
     mode: str = "doc"                 # "doc" | "files"
+    tools: "list[str]" = field(default_factory=list)  # claude-code allowlist для узла
     workspace: "str | None" = None    # subdir for files mode (workspace/<name>)
     budget: int = 2                   # total produce iterations before escalation
 
@@ -50,6 +51,7 @@ def load_scenario(path: Path) -> Scenario:
             verify=spec.get("verify"),
             gate=spec.get("gate"),
             mode=spec.get("mode", "doc"),
+            tools=spec.get("tools", []),
             workspace=spec.get("workspace"),
             budget=budget,
         )

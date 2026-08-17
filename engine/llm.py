@@ -24,7 +24,7 @@ import threading
 import time
 from pathlib import Path
 
-from .context import current_model
+from .context import current_model, current_tools
 from .sessions import GlobalSessionSlot
 
 
@@ -92,15 +92,18 @@ class ClaudeCodeLLM(BaseLLM):
         model = current_model.get() or self.model
         if model:
             cmd += ["--model", model]
-        if self.allowed_tools:
-            cmd += ["--allowedTools", ",".join(self.allowed_tools)]
+        allowed = list(current_tools.get()) or self.allowed_tools
+        if allowed:
+            cmd += ["--allowedTools", ",".join(allowed)]
         else:
             cmd += ["--tools", ""]  # pure generation: no tool loop
+        env = {**os.environ,
+               "PATH": f"{Path(__file__).parent.parent / '.venv' / 'bin'}:{os.environ.get('PATH', '')}"}
         # cross-process limit: shared by every project's worker
         with GlobalSessionSlot():
             proc = subprocess.Popen(cmd, stdin=subprocess.PIPE,
                                     stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                                    text=True, cwd=self.cwd)
+                                    text=True, cwd=self.cwd, env=env)
             try:
                 proc.stdin.write(prompt)
                 proc.stdin.close()

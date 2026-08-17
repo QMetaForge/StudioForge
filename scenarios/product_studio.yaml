@@ -38,6 +38,7 @@ pipelines:
     depends_on: [game_design, brand_identity]
     mode: files
     workspace: game
+    tools: ["Bash(graphify:*)"]     # агент может запрашивать knowledge graph
     budget: 3
     verify:
       command: "node smoke.test.mjs"
@@ -52,6 +53,7 @@ pipelines:
     depends_on: [brand_identity, game_dev]
     mode: files
     workspace: landing
+    tools: ["Bash(graphify:*)"]
     budget: 3
     verify:
       command: "node smoke.test.mjs"

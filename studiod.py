@@ -88,6 +88,56 @@ def create_project(body: dict) -> dict:
     return {"ok": True, "spec": str(spec_path)}
 
 
+@app.get("/projects/{name}/report")
+def report(name: str) -> dict:
+    """Сводка проекта: артефакты, агенты, файлы workspace, knowledge graph."""
+    reg = studio.load_registry()
+    p = studio.project(reg, name)
+    home = Path(p["home"])
+    out: dict = {"name": name, "status": studio.read_state(home)}
+
+    manifest = home / "artifacts" / "manifest.json"
+    if manifest.exists():
+        arts = json.loads(manifest.read_text()).get("artifacts", {})
+        out["artifacts"] = [
+            {"key": k, "path": f"artifacts/{v['path']}", "status": v.get("status"),
+             "by": v.get("produced_by"), "reviewed_by": v.get("reviewed_by"),
+             "versions": v.get("versions")} for k, v in arts.items()]
+
+    events_f = home / "events.jsonl"
+    agents: "dict[str, int]" = {}
+    llm_events = 0
+    if events_f.exists():
+        for ln in events_f.read_text().splitlines():
+            try:
+                e = json.loads(ln)
+            except ValueError:
+                continue
+            if e.get("agent_id"):
+                agents[e["agent_id"]] = agents.get(e["agent_id"], 0) + 1
+            if e.get("type") == "agent.thinking":
+                llm_events += 1
+    out["agents"] = [{"id": a, "events": n} for a, n in
+                     sorted(agents.items(), key=lambda kv: -kv[1])]
+
+    ws = home / "workspace"
+    if ws.exists():
+        files = [str(f.relative_to(ws)) for f in sorted(ws.rglob("*"))
+                 if f.is_file() and "node_modules" not in f.parts][:300]
+        out["workspace"] = files
+
+    graph = home / "graphify-out" / "graph.json"
+    if graph.exists():
+        try:
+            g = json.loads(graph.read_text())
+            out["knowledge"] = {"nodes": len(g.get("nodes", [])),
+                                "edges": len(g.get("edges", g.get("links", []))),
+                                "html": str(home / "graphify-out" / "graph.html")}
+        except ValueError:
+            pass
+    return out
+
+
 @app.get("/projects/{name}/file")
 def project_file(name: str, path: str) -> dict:
     """Читать файл проекта (артефакт для ревью на гейте). Путь заперт в home."""

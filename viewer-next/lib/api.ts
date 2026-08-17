@@ -36,3 +36,15 @@ export const stopProject = (name: string) =>
   req(`/projects/${name}/stop`, { method: "POST" });
 export const getProjectFile = (name: string, path: string) =>
   req(`/projects/${name}/file?path=${encodeURIComponent(path)}`);
+
+export interface ProjectReport {
+  name: string;
+  status: { state: string };
+  artifacts?: Array<{ key: string; path: string; status: string; by: string;
+                      reviewed_by?: string; versions: number }>;
+  agents?: Array<{ id: string; events: number }>;
+  workspace?: string[];
+  knowledge?: { nodes: number; edges: number; html: string };
+}
+export const getReport = (name: string): Promise<ProjectReport> =>
+  req(`/projects/${name}/report`);

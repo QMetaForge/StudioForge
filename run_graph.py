@@ -85,7 +85,9 @@ def main() -> None:
     out.mkdir(parents=True, exist_ok=True)
     if not (out / ".git").exists():
         subprocess.run(["git", "init", "-q"], cwd=out, check=False)
-        (out / ".gitignore").write_text("checkpoints.sqlite*\ngraphify-out/cache/\n")
+        (out / ".gitignore").write_text(
+            "checkpoints.sqlite*\ngraphify-out/cache/\nlogs/\n"
+            "events.jsonl\nstatus.json\n")   # runtime; also excluded from graphify index
     if args.project_file:
         shutil.copy(args.project_file, out / "project.yaml")  # spec travels with project
 

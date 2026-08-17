@@ -22,7 +22,7 @@ import json
 import subprocess
 
 from .agent import Agent
-from .context import current_agent, current_model, current_pipeline
+from .context import current_agent, current_model, current_pipeline, current_tools
 from .artifacts import ArtifactStore
 from .events import EventBus
 from .llm import BaseLLM
@@ -117,11 +117,18 @@ class GraphBuilder:
         def produce(state: StudioState) -> dict:
             current_agent.set(node.agent); current_pipeline.set(node.name)
             current_model.set(self._model_for(node.agent))
+            current_tools.set(tuple(node.tools))
             iteration = state["iters"].get(node.name, 0) + 1
             self._spawn(node, node.agent)
             self._emit("agent.started", node)
             self._emit("agent.thinking", node)
             task = node.task
+            if any("graphify" in t for t in node.tools):
+                task += ("\n\nProject knowledge graph is available in your working "
+                         "directory. Before large changes, query it:\n"
+                         "  graphify explain \"<term>\" --graph graphify-out/graph.json\n"
+                         "  graphify path \"A\" \"B\" --graph graphify-out/graph.json\n"
+                         "It maps every function and artifact of this project.")
             if node.mode == "files":
                 task += FILES_CONTRACT
             if node.name in self._notes:
