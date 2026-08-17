@@ -288,3 +288,4 @@ key art/баннеров + видео-шоты UGC с палитрой из бр
 - KPI engine как ещё один подписчик шины (`kpi.updated` уже в протоколе).
 - Вложенные шаблоны пайплайнов (`template: design_bureau`) = переиспользуемые subgraph'ы.
 - Redis Streams вместо file-tail, когда появится больше одного процесса.
+# StudioForge
