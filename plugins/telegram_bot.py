@@ -1,0 +1,186 @@
+#!/usr/bin/env python3
+"""Telegram-плагин: чат с аналитиком + управление студией из телеграма.
+
+Плагин по архитектуре: знает ТОЛЬКО REST studiod (:8500), к ядру не
+прикасается. Zero-dependency: стандартная библиотека, long polling.
+
+  export TELEGRAM_BOT_TOKEN=123:ABC...   # у @BotFather
+  .venv/bin/python plugins/telegram_bot.py [--api http://127.0.0.1:8500]
+
+Команды:
+  /projects                     — портфель со статусами
+  /gates                        — кто ждёт решения (+push при появлении новых)
+  /approve <proj> | /reject <proj>
+  /run <proj>                   — запуск (автопилот, подписка)
+  /report <proj>                — сводка: агенты, артефакты, граф
+  /research <proj> <цель>       — агент-аналитик: исследование -> карточки задач
+  /ask <proj> <вопрос>          — разовый вопрос аналитику (может думать минуты)
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import threading
+import time
+import urllib.parse
+import urllib.request
+from pathlib import Path
+
+STATE_FILE = Path(os.environ.get("STUDIO_HOME", Path.home() / ".studio")) / "telegram.json"
+
+
+def http_json(url: str, payload: "dict | None" = None, timeout: int = 900) -> dict:
+    data = json.dumps(payload).encode() if payload is not None else None
+    req = urllib.request.Request(
+        url, data=data, headers={"Content-Type": "application/json"},
+        method="POST" if payload is not None else "GET")
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        return json.loads(r.read().decode())
+
+
+class StudioClient:
+    def __init__(self, base: str):
+        self.base = base
+
+    def projects(self) -> list: return http_json(f"{self.base}/projects")
+    def gates(self) -> list: return http_json(f"{self.base}/gates")
+    def report(self, name: str) -> dict: return http_json(f"{self.base}/projects/{name}/report")
+    def run(self, name: str) -> dict:
+        return http_json(f"{self.base}/projects/{name}/run", {"llm": "claude-code", "yes": True})
+    def approve(self, name: str) -> dict: return http_json(f"{self.base}/projects/{name}/approve", {})
+    def reject(self, name: str) -> dict: return http_json(f"{self.base}/projects/{name}/reject", {})
+    def research(self, name: str, goal: str) -> dict:
+        return http_json(f"{self.base}/projects/{name}/research", {"goal": goal})
+    def ask(self, name: str, question: str) -> dict:
+        return http_json(f"{self.base}/projects/{name}/ask", {"question": question})
+
+
+GLYPH = {"new": "○", "running": "◐", "waiting_gate": "◑", "done": "●",
+         "failed": "✕", "crashed": "✕"}
+
+
+def route(text: str, studio: StudioClient) -> str:
+    """Команда -> ответ. Отделено от транспорта, тестируется без телеграма."""
+    parts = text.strip().split(maxsplit=2)
+    cmd = parts[0].lower().split("@")[0] if parts else ""
+    try:
+        if cmd in ("/start", "/help"):
+            return ("🏭 AI Studio\n/projects /gates\n/approve|/reject <proj>\n"
+                    "/run <proj>\n/report <proj>\n/research <proj> <цель>\n"
+                    "/ask <proj> <вопрос>")
+        if cmd == "/projects":
+            rows = [f"{GLYPH.get(p['status']['state'], '?')} {p['name']} — {p['status']['state']}"
+                    for p in studio.projects()]
+            return "\n".join(rows) or "проектов нет"
+        if cmd == "/gates":
+            gates = studio.gates()
+            if not gates:
+                return "никто не ждёт решений"
+            out = []
+            for g in gates:
+                for gate in g["gates"]:
+                    out.append(f"◑ {g['project']}: {gate.get('pipeline')} — {gate.get('reason')}")
+                out.append(f"   /approve {g['project']}  |  /reject {g['project']}")
+            return "\n".join(out)
+        if cmd in ("/approve", "/reject", "/run", "/report", "/research", "/ask"):
+            if len(parts) < 2:
+                return f"формат: {cmd} <project>" + (" <текст>" if cmd in ("/research", "/ask") else "")
+            name = parts[1]
+            if cmd == "/approve":
+                studio.approve(name); return f"✔ approve {name} — воркер перезапущен"
+            if cmd == "/reject":
+                studio.reject(name); return f"✕ reject {name}"
+            if cmd == "/run":
+                studio.run(name); return f"▶ {name} запущен (автопилот)"
+            if cmd == "/report":
+                r = studio.report(name)
+                k = r.get("knowledge")
+                return (f"📊 {name}: {r['status'].get('state')}\n"
+                        f"агентов: {len(r.get('agents', []))} | "
+                        f"артефактов: {len(r.get('artifacts', []))} | "
+                        f"файлов: {len(r.get('workspace', []))}\n"
+                        + (f"📚 граф: {k['nodes']} узлов" if k else ""))
+            if len(parts) < 3:
+                return f"формат: {cmd} <project> <текст>"
+            if cmd == "/research":
+                r = studio.research(name, parts[2])
+                return (f"🔬 исследование запущено (тред {r.get('thread')}).\n"
+                        f"Отчёт: {r.get('report')}; карточки: {r.get('cards')}.\n"
+                        f"Готовность: /report {name}") if r.get("ok") else f"ошибка: {r.get('error')}"
+            r = studio.ask(name, parts[2])   # /ask — синхронно, ждём ответ
+            return ("🧠 " + r["answer"][:3800]) if r.get("ok") else f"ошибка: {r.get('error')}"
+        return "не понял; /help"
+    except Exception as e:
+        return f"⚠️ {e}"
+
+
+# --- transport ---------------------------------------------------------------
+
+class Bot:
+    def __init__(self, token: str, studio: StudioClient):
+        self.api = f"https://api.telegram.org/bot{token}"
+        self.studio = studio
+        self.state = (json.loads(STATE_FILE.read_text())
+                      if STATE_FILE.exists() else {"offset": 0, "chats": []})
+
+    def _save(self) -> None:
+        STATE_FILE.parent.mkdir(parents=True, exist_ok=True)
+        STATE_FILE.write_text(json.dumps(self.state))
+
+    def send(self, chat_id: int, text: str) -> None:
+        http_json(f"{self.api}/sendMessage", {"chat_id": chat_id, "text": text})
+
+    def gate_watcher(self) -> None:
+        """Push-уведомления о новых гейтах всем подписанным чатам."""
+        seen: "set[str]" = set()
+        while True:
+            try:
+                current = {f"{g['project']}:{gate.get('pipeline')}"
+                           for g in self.studio.gates() for gate in g["gates"]}
+                for key in current - seen:
+                    proj = key.split(":")[0]
+                    for chat in self.state["chats"]:
+                        self.send(chat, f"◑ {key} ждёт решения:\n/approve {proj} | /reject {proj}")
+                seen = current
+            except Exception:
+                pass
+            time.sleep(30)
+
+    def loop(self) -> None:
+        threading.Thread(target=self.gate_watcher, daemon=True).start()
+        print("telegram bot: polling…")
+        while True:
+            try:
+                upd = http_json(f"{self.api}/getUpdates?timeout=25&offset={self.state['offset']}",
+                                timeout=35)
+            except Exception:
+                time.sleep(5)
+                continue
+            for u in upd.get("result", []):
+                self.state["offset"] = u["update_id"] + 1
+                msg = u.get("message") or {}
+                chat, text = msg.get("chat", {}).get("id"), msg.get("text", "")
+                if not chat or not text:
+                    continue
+                if chat not in self.state["chats"]:
+                    self.state["chats"].append(chat)
+                self._save()
+                # /ask может занять минуты — отвечаем из отдельного потока
+                threading.Thread(
+                    target=lambda c=chat, t=text: self.send(c, route(t, self.studio)),
+                    daemon=True).start()
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--api", default="http://127.0.0.1:8500")
+    args = ap.parse_args()
+    token = os.environ.get("TELEGRAM_BOT_TOKEN")
+    if not token:
+        raise SystemExit("нужен TELEGRAM_BOT_TOKEN (создать у @BotFather)")
+    Bot(token, StudioClient(args.api)).loop()
+
+
+if __name__ == "__main__":
+    main()

@@ -111,13 +111,14 @@ def cmd_list(_args) -> None:
         print(f" {glyph} {name:<20} {st.get('state', '?'):<13} {p['home']}{extra}")
 
 
-def spawn_worker(p: dict, extra_args: "list[str]") -> None:
+def spawn_worker(p: dict, extra_args: "list[str]", scenario: "str | None" = None,
+                 thread: "str | None" = None) -> None:
     home = Path(p["home"])
     (home / "logs").mkdir(parents=True, exist_ok=True)
     log = (home / "logs" / "worker.log").open("a")
     cmd = [PYTHON, str(ROOT / "run_graph.py"),
-           str(ROOT / "scenarios" / f"{p['scenario']}.yaml"),
-           "--project-file", p["spec"], "--thread", p["thread"], *extra_args]
+           str(ROOT / "scenarios" / f"{scenario or p['scenario']}.yaml"),
+           "--project-file", p["spec"], "--thread", thread or p["thread"], *extra_args]
     proc = subprocess.Popen(cmd, cwd=ROOT, stdout=log, stderr=log,
                             start_new_session=True)
     print(f"▶ worker pid {proc.pid} | лог: {home / 'logs' / 'worker.log'}")

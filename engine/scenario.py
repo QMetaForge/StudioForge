@@ -19,6 +19,7 @@ class Node:
     gate: "str | None" = None         # "human" -> requires approval before dependents run
     mode: str = "doc"                 # "doc" | "files"
     tools: "list[str]" = field(default_factory=list)  # claude-code allowlist для узла
+    cache: bool = True                # False: не пропускать по approved-артефакту
     workspace: "str | None" = None    # subdir for files mode (workspace/<name>)
     budget: int = 2                   # total produce iterations before escalation
 
@@ -53,6 +54,7 @@ def load_scenario(path: Path) -> Scenario:
             gate=spec.get("gate"),
             mode=spec.get("mode", "doc"),
             tools=spec.get("tools", []),
+            cache=bool(spec.get("cache", True)),
             workspace=spec.get("workspace"),
             budget=budget,
         )

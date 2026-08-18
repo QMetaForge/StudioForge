@@ -281,7 +281,7 @@ class GraphBuilder:
 
         def deps_router(state: StudioState) -> str:
             entry = self.store.get(node.name, node.output)
-            if entry and entry.get("status") == "approved":
+            if node.cache and entry and entry.get("status") == "approved":
                 return "cached"   # artifact-level resume: works across threads
             missing = [d for d in node.depends_on if d not in state["approved"]]
             if missing:

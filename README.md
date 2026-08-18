@@ -37,4 +37,5 @@ cd viewer-next && npm install && npm run dev        # дашборд на :3000
 | [docs/pipelines.md](docs/pipelines.md) | Конвейер product_studio: files mode, verify-loop, release |
 | [docs/observability.md](docs/observability.md) | Логи, стрим «мыслей», дашборд, пиксельный офис, graphify |
 | [docs/orchestration.md](docs/orchestration.md) | Мультипроект: studio CLI, studiod, Redis Streams |
+| [docs/plugins.md](docs/plugins.md) | Агент-аналитик (research → карточки задач), Telegram-бот |
 | [docs/roadmap.md](docs/roadmap.md) | Что дальше |

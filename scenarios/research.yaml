@@ -1,0 +1,28 @@
+scenario: research
+description: >
+  Агент-аналитик: исследует заданную цель в контексте существующего проекта
+  (knowledge graph + файлы), отчёт ревьюится критиком, затем из него
+  собираются карточки задач (tasks/cards.json + CARDS.md). Отчёт попадает
+  в artifacts и индексируется в graphify — контекст исследования копится
+  в памяти проекта. Запуск: POST /projects/{name}/research {goal} или
+  run_graph scenarios/research.yaml --goal "...".
+
+pipelines:
+  research:
+    agent: analyst
+    task: >
+      Исследуй цель из секции "## Research goal" брифа в контексте текущего
+      состояния проекта. Используй knowledge graph и файлы проекта.
+    output: report
+    tools: ["Bash(graphify:*)", "Read", "Grep", "Glob"]
+    review: {agent: critic}
+    cache: false          # каждая новая цель исследуется заново
+
+  task_cards:
+    agent: task_writer
+    task: Преобразуй отчёт аналитика в карточки задач.
+    output: cards-notes
+    depends_on: research
+    mode: files
+    workspace: tasks
+    cache: false

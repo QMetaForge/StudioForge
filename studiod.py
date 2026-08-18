@@ -158,6 +158,54 @@ def project_file(name: str, path: str) -> dict:
     return {"ok": True, "path": path, "content": target.read_text()[:40000]}
 
 
+@app.post("/projects/{name}/research")
+def research(name: str, body: dict) -> dict:
+    """Агент-аналитик: исследование цели в контексте проекта.
+    Отчёт -> artifacts (индексируется в graphify) -> карточки задач в tasks/."""
+    import time as _time
+    goal = str(body.get("goal", "")).strip()
+    if not goal:
+        return {"ok": False, "error": "нужна goal"}
+    reg = studio.load_registry()
+    p = studio.project(reg, name)
+    thread = f"research-{int(_time.time())}"
+    llm = body.get("llm") or p.get("run_opts", {}).get("llm") or "claude-code"
+    studio.spawn_worker(p, ["--yes", "--goal", goal, "--llm", llm],
+                        scenario="research", thread=thread)
+    return {"ok": True, "thread": thread,
+            "report": "artifacts/research/report.md",
+            "cards": "workspace/tasks/cards.json"}
+
+
+@app.post("/projects/{name}/ask")
+def ask(name: str, body: dict) -> dict:
+    """Разовый вопрос аналитику: headless-сессия в папке проекта с доступом
+    к knowledge graph и файлам. Синхронно (может занять минуты)."""
+    question = str(body.get("question", "")).strip()
+    if not question:
+        return {"ok": False, "error": "нужен question"}
+    reg = studio.load_registry()
+    p = studio.project(reg, name)
+    system = (Path(__file__).parent / "prompts" / "analyst.md").read_text()
+    prompt = (f"Вопрос по проекту «{name}»:\n{question}\n\n"
+              "Ответь по фактическому состоянию проекта (граф/файлы), "
+              "кратко, с указанием источников. Это разовый вопрос — "
+              "полный отчёт не нужен.")
+    try:
+        if body.get("llm") == "stub":
+            from engine.llm import StubLLM
+            answer = StubLLM().complete(system, prompt)
+        else:
+            from engine.llm import ClaudeCodeLLM
+            llm = ClaudeCodeLLM(
+                cwd=p["home"],
+                allowed_tools=["Bash(graphify:*)", "Read", "Grep", "Glob"])
+            answer = llm.complete(system, prompt)
+        return {"ok": True, "answer": answer}
+    except Exception as e:
+        return {"ok": False, "error": str(e)[-300:]}
+
+
 @app.post("/projects/{name}/run")
 def run(name: str, body: "dict | None" = None) -> dict:
     body = body or {}

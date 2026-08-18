@@ -38,12 +38,24 @@ from engine.scenario import load_scenario
 ROOT = Path(__file__).parent
 
 
+def resume_interrupts(interrupts, decision: str) -> Command:
+    """Build a targeted resume command for one or more LangGraph interrupts.
+
+    Parallel pipeline branches can reach a human gate in the same graph step.
+    A scalar resume value is ambiguous in that case, so every pending
+    interrupt must be addressed explicitly.
+    """
+    return Command(resume={intr.id: decision for intr in interrupts})
+
+
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("scenario", type=Path)
     ap.add_argument("--brief")
     ap.add_argument("--project-file", type=Path,
                     help="project.yaml spec; overrides --brief")
+    ap.add_argument("--goal",
+                    help="цель исследования; добавляется к брифу секцией '## Research goal'")
     ap.add_argument("--run-dir", type=Path,
                     help="project home; default: project.yaml 'output', else ~/StudioProjects/<project>")
     ap.add_argument("--project", default="project-1")
@@ -77,6 +89,8 @@ def main() -> None:
         spec = load_project(args.project_file)
         args.brief = render_brief(spec)
         args.project = spec.get("project", args.project)
+    if args.goal:
+        args.brief = (args.brief or "") + f"\n\n## Research goal\n{args.goal}"
     # project home: engine repo and project outputs are separate by design
     out = args.run_dir or spec.get("output")
     if not out:
@@ -180,12 +194,13 @@ def main() -> None:
 
     # --- resume detection: unfinished thread continues by default -------------
     state = app.get_state(config)
-    pending_interrupt = any(t.interrupts for t in state.tasks)
+    pending_interrupts = [intr for task in state.tasks for intr in task.interrupts]
+    pending_interrupt = bool(pending_interrupts)
     in_progress = bool(state.next)
 
     if args.resume or (pending_interrupt and args.yes):
         decision = args.resume or "approve"
-        payload = Command(resume=decision)
+        payload = resume_interrupts(pending_interrupts, decision)
         print(f"Resuming thread '{args.thread}' with decision: {decision}")
     elif pending_interrupt:
         print(f"⏸  Thread '{args.thread}' ждёт решения по гейту:")
@@ -210,9 +225,10 @@ def main() -> None:
         result = app.invoke(payload, config)
         # autopilot: keep approving interrupts until the graph completes
         while args.yes and result.get("__interrupt__"):
-            for intr in result["__interrupt__"]:
+            interrupts = result["__interrupt__"]
+            for intr in interrupts:
                 print(f"   [auto-approve] {intr.value.get('pipeline')}: {intr.value.get('reason')}")
-            result = app.invoke(Command(resume="approve"), config)
+            result = app.invoke(resume_interrupts(interrupts, "approve"), config)
     except BaseException as e:
         write_status(out, "failed", args.thread, error=str(e)[-500:])
         raise
