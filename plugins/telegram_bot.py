@@ -133,7 +133,8 @@ class Bot:
         self.studio = studio
         self.state = (json.loads(STATE_FILE.read_text())
                       if STATE_FILE.exists() else {"offset": 0, "chats": []})
-        self.state.setdefault("ctx", {})     # chat_id -> липкий проект
+        self.state.setdefault("ctx", {})            # chat_id -> липкий проект
+        self.state.setdefault("allowed_chats", [])  # lock: работаем только тут
         me = http_json(f"{self.api}/getMe")
         self.username = me["result"]["username"]
         print(f"telegram bot: @{self.username}")
@@ -146,7 +147,7 @@ class Bot:
         http_json(f"{self.api}/sendMessage", {"chat_id": chat_id, "text": text})
 
     def gate_watcher(self) -> None:
-        """Push-уведомления о новых гейтах всем подписанным чатам."""
+        """Push-уведомления о новых гейтах — только в привязанные чаты."""
         seen: "set[str]" = set()
         while True:
             try:
@@ -154,7 +155,7 @@ class Bot:
                            for g in self.studio.gates() for gate in g["gates"]}
                 for key in current - seen:
                     proj = key.split(":")[0]
-                    for chat in self.state["chats"]:
+                    for chat in self.state["allowed_chats"]:
                         self.send(chat, f"◑ {key} ждёт решения:\n/approve {proj} | /reject {proj}")
                 seen = current
             except Exception:
@@ -177,15 +178,23 @@ class Bot:
                 chat, text = msg.get("chat", {}).get("id"), msg.get("text", "")
                 if not chat or not text:
                     continue
-                if chat not in self.state["chats"]:
-                    self.state["chats"].append(chat)
                 chat_type = msg.get("chat", {}).get("type", "private")
                 mention = f"@{self.username}"
-                is_reply_to_me = (msg.get("reply_to_message", {}).get("from", {})
-                                  .get("username") == self.username)
-                if chat_type in ("group", "supergroup") and not (
-                        text.startswith("/") or mention in text or is_reply_to_me):
-                    continue   # в группе реагируем на команды/упоминания/reply
+                # строгий режим: только группы, только явное упоминание
+                if chat_type not in ("group", "supergroup") or mention not in text:
+                    self._save()
+                    continue
+                if self.state["allowed_chats"]:
+                    if chat not in self.state["allowed_chats"]:
+                        self._save()
+                        continue          # чужая группа — молчим
+                else:
+                    # первая группа, где нас упомянули — привязываемся к ней
+                    self.state["allowed_chats"].append(chat)
+                    title = msg.get("chat", {}).get("title", chat)
+                    print(f"locked to group: {title} ({chat})")
+                    self.send(chat, f"🔒 Привязан к этой группе («{title}»). "
+                                    f"Отвечаю только здесь и только на @{self.username}.")
                 self._save()
                 # ответы могут занять минуты — каждый в своём потоке
                 threading.Thread(target=self.handle, args=(chat, text),
