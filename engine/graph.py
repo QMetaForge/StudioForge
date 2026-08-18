@@ -132,7 +132,10 @@ class GraphBuilder:
             if node.mode == "files":
                 task += FILES_CONTRACT
             if node.name in self._notes:
-                task += f"\n\nRevise your previous output using these notes:\n{self._notes[node.name]}"
+                task += ("\n\nRevise your previous output using these notes:\n"
+                         f"{self._notes[node.name]}\n\n"
+                         "IMPORTANT: output the FULL revised artifact itself — "
+                         "no meta commentary about what you changed.")
             context = self._context(node, state["brief"])
             content = self._agent(node.agent).run(task, context)
             self.store.save(node.name, node.output, content,

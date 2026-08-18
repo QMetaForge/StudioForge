@@ -187,15 +187,24 @@ class Bot:
                     text = None
                     if state == "done":
                         approved = st.get("approved", [])
-                        text = (f"✅ {name}: тред «{thread}» завершён"
-                                f" ({len(approved)} pipelines)")
+                        text = (f"✅ {name}: готово, действий не требуется.\n"
+                                f"(тред «{thread}», {len(approved)} pipelines)")
                         if thread.startswith(("research", "market_research")):
                             path = ("artifacts/strategy/report.md"
                                     if thread.startswith("market_research")
                                     else "artifacts/research/report.md")
                             r = self.studio.file(name, path)
                             if r.get("ok"):
-                                text += "\n\n📄 " + path + ":\n" + r["content"][:1500]
+                                body = r["content"]
+                                # мета-преамбулы отсекаем: с первого заголовка
+                                idx = body.find("\n# ")
+                                if idx < 0:
+                                    idx = body.find("\n## ")
+                                if idx >= 0:
+                                    body = body[idx + 1:]
+                                text += ("\n\n📄 Итог (" + path + "):\n" + body[:1400]
+                                         + f"\n\n…полный отчёт в дашборде; вопросы: "
+                                           f"@{self.username} <вопрос про {name}>")
                     elif state in ("failed", "crashed"):
                         text = (f"✕ {name}: воркер {state}"
                                 f" — {st.get('error', '')[:200]}\n"
