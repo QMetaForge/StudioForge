@@ -146,6 +146,7 @@ class Bot:
         self.state.setdefault("ctx", {})            # chat_id -> липкий проект
         self.state.setdefault("allowed_chats", [])  # lock: работаем только тут
         self.state.setdefault("hist", {})           # chat_id -> последние реплики
+        self.state.setdefault("pending", [])        # принятые, но не отвеченные
         me = http_json(f"{self.api}/getMe")
         self.username = me["result"]["username"]
         print(f"telegram bot: @{self.username}")
@@ -156,6 +157,24 @@ class Bot:
 
     def send(self, chat_id: int, text: str) -> None:
         http_json(f"{self.api}/sendMessage", {"chat_id": chat_id, "text": text})
+
+    def typing(self, chat_id: int) -> None:
+        try:
+            http_json(f"{self.api}/sendChatAction",
+                      {"chat_id": chat_id, "action": "typing"}, timeout=15)
+        except Exception:
+            pass
+
+    def react_seen(self, chat_id: int, message_id: "int | None") -> None:
+        """Метка «прочитал»: реакция 👀 на сообщение."""
+        if not message_id:
+            return
+        try:
+            http_json(f"{self.api}/setMessageReaction",
+                      {"chat_id": chat_id, "message_id": message_id,
+                       "reaction": [{"type": "emoji", "emoji": "👀"}]}, timeout=15)
+        except Exception:
+            pass
 
     def send_document(self, chat_id: int, filename: str, data: bytes,
                       caption: str = "") -> None:
@@ -257,6 +276,7 @@ class Bot:
             time.sleep(20)
 
     def loop(self) -> None:
+        self.recover_pending()
         threading.Thread(target=self.gate_watcher, daemon=True).start()
         threading.Thread(target=self.status_watcher, daemon=True).start()
         print("telegram bot: polling…")
@@ -292,17 +312,32 @@ class Bot:
                                     f"Отвечаю только здесь и только на @{self.username}.")
                 self._save()
                 # ответы могут занять минуты — каждый в своём потоке
-                threading.Thread(target=self.handle, args=(chat, text),
+                threading.Thread(target=self.handle,
+                                 args=(chat, text, msg.get("message_id")),
                                  daemon=True).start()
 
-    def handle(self, chat: int, text: str) -> None:
-        clean = text.replace(f"@{self.username}", "").strip()
-        if clean.startswith("/"):
-            self.send(chat, route(clean, self.studio))
-            return
-        # свободный текст -> интент-роутер studiod (/chat): липкий проект +
-        # диалоговая история чата (контекст «а теперь…», «новый проект»)
+    def handle(self, chat: int, text: str, message_id: "int | None" = None,
+               recovered: bool = False) -> None:
+        # 1) фиксируем в pending ДО обработки: рестарт не потеряет сообщение
+        entry = {"id": f"{chat}:{message_id or time.time()}", "chat": chat,
+                 "text": text, "message_id": message_id, "ts": time.time()}
+        if not recovered:
+            self.state["pending"].append(entry)
+            self._save()
+            self.react_seen(chat, message_id)     # 👀 = принял
+        # 2) «печатает…» пока думаем (каждые ~4с, телеграм гасит через 5)
+        stop = threading.Event()
+        def typer():
+            while not stop.is_set():
+                self.typing(chat)
+                stop.wait(4)
+        threading.Thread(target=typer, daemon=True).start()
+        prefix = "🔁 Отвечаю на сообщение, принятое до рестарта:\n" if recovered else ""
         try:
+            clean = text.replace(f"@{self.username}", "").strip()
+            if clean.startswith("/"):
+                self.send(chat, prefix + route(clean, self.studio))
+                return
             hist = self.state["hist"].setdefault(str(chat), [])
             r = self.studio.chat(clean, self.state["ctx"].get(str(chat)), hist)
             reply = r.get("reply") or f"ошибка: {r.get('error')}"
@@ -312,7 +347,7 @@ class Bot:
             hist.append({"bot": reply[:300]})
             del hist[:-10]
             self._save()
-            self.send(chat, reply)
+            self.send(chat, prefix + reply)
             for rel in r.get("files", []) or []:      # интент file: вложения
                 try:
                     self.attach(chat, r["project"], rel)
@@ -320,6 +355,33 @@ class Bot:
                     self.send(chat, f"⚠️ не смог приложить {rel}: {e}")
         except Exception as e:
             self.send(chat, f"⚠️ {e}")
+        finally:
+            stop.set()
+            self.state["pending"] = [x for x in self.state["pending"]
+                                     if x["id"] != entry["id"]]
+            self._save()
+
+    RECOVER_MAX_S = int(os.environ.get("STUDIO_BOT_RECOVER_MIN", "30")) * 60
+
+    def recover_pending(self) -> None:
+        """После рестарта: свежие неотвеченные — дообработать, старые —
+        одна сводка «пропустил, повторите если актуально»."""
+        pending, self.state["pending"] = self.state["pending"], []
+        self._save()
+        stale_by_chat: "dict[int, list[str]]" = {}
+        now = time.time()
+        for e in pending:
+            if now - e["ts"] <= self.RECOVER_MAX_S:
+                threading.Thread(target=self.handle,
+                                 args=(e["chat"], e["text"], e.get("message_id"), True),
+                                 daemon=True).start()
+            else:
+                stale_by_chat.setdefault(e["chat"], []).append(e["text"][:80])
+        for chat, texts in stale_by_chat.items():
+            self.send(chat, "🔁 Я перезапускался и пропустил сообщения "
+                            f"(старше {self.RECOVER_MAX_S // 60} мин):\n— "
+                      + "\n— ".join(texts)
+                      + "\nЕсли актуально — повторите, отвечу.")
 
 
 def main() -> None:
