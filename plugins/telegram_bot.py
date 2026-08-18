@@ -46,6 +46,9 @@ class StudioClient:
     def projects(self) -> list: return http_json(f"{self.base}/projects")
     def gates(self) -> list: return http_json(f"{self.base}/gates")
     def report(self, name: str) -> dict: return http_json(f"{self.base}/projects/{name}/report")
+    def file(self, name: str, path: str) -> dict:
+        import urllib.parse as _up
+        return http_json(f"{self.base}/projects/{name}/file?path={_up.quote(path)}")
     def run(self, name: str) -> dict:
         return http_json(f"{self.base}/projects/{name}/run", {"llm": "claude-code", "yes": True})
     def approve(self, name: str) -> dict: return http_json(f"{self.base}/projects/{name}/approve", {})
@@ -162,8 +165,53 @@ class Bot:
                 pass
             time.sleep(30)
 
+    def status_watcher(self) -> None:
+        """Апдейты о фоновых прогонах: завершение/падение — сразу в группу,
+        для research/strategy — с выдержкой отчёта."""
+        last: "dict[str, str]" = {}
+        first_pass = True
+        while True:
+            try:
+                for p in self.studio.projects():
+                    name, st = p["name"], p["status"]
+                    state, thread = st.get("state", "?"), st.get("thread", "")
+                    prev = last.get(name)
+                    last[name] = state
+                    if first_pass or prev == state or state == prev:
+                        continue
+                    if state == "running" and prev in (None, "new"):
+                        continue                      # старт инициировал сам человек
+                    text = None
+                    if state == "done":
+                        approved = st.get("approved", [])
+                        text = (f"✅ {name}: тред «{thread}» завершён"
+                                f" ({len(approved)} pipelines)")
+                        if thread.startswith(("research", "market_research")):
+                            path = ("artifacts/strategy/report.md"
+                                    if thread.startswith("market_research")
+                                    else "artifacts/research/report.md")
+                            r = self.studio.file(name, path)
+                            if r.get("ok"):
+                                text += "\n\n📄 " + path + ":\n" + r["content"][:1500]
+                    elif state in ("failed", "crashed"):
+                        text = (f"✕ {name}: воркер {state}"
+                                f" — {st.get('error', '')[:200]}\n"
+                                f"перезапуск: /run {name} (продолжит с checkpoint)")
+                    elif state == "waiting_gate":
+                        pass                          # gate_watcher уже сообщит
+                    elif state == "running":
+                        text = f"◐ {name}: тред «{thread}» снова в работе"
+                    if text:
+                        for chat in self.state["allowed_chats"]:
+                            self.send(chat, text)
+                first_pass = False
+            except Exception:
+                pass
+            time.sleep(20)
+
     def loop(self) -> None:
         threading.Thread(target=self.gate_watcher, daemon=True).start()
+        threading.Thread(target=self.status_watcher, daemon=True).start()
         print("telegram bot: polling…")
         while True:
             try:
