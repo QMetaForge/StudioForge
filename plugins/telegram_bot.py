@@ -55,6 +55,9 @@ class StudioClient:
                          {"goal": goal, "scenario": scenario})
     def ask(self, name: str, question: str) -> dict:
         return http_json(f"{self.base}/projects/{name}/ask", {"question": question})
+    def chat(self, message: str, default_project: "str | None") -> dict:
+        return http_json(f"{self.base}/chat",
+                         {"message": message, "default_project": default_project})
 
 
 GLYPH = {"new": "○", "running": "◐", "waiting_gate": "◑", "done": "●",
@@ -130,6 +133,10 @@ class Bot:
         self.studio = studio
         self.state = (json.loads(STATE_FILE.read_text())
                       if STATE_FILE.exists() else {"offset": 0, "chats": []})
+        self.state.setdefault("ctx", {})     # chat_id -> липкий проект
+        me = http_json(f"{self.api}/getMe")
+        self.username = me["result"]["username"]
+        print(f"telegram bot: @{self.username}")
 
     def _save(self) -> None:
         STATE_FILE.parent.mkdir(parents=True, exist_ok=True)
@@ -172,20 +179,43 @@ class Bot:
                     continue
                 if chat not in self.state["chats"]:
                     self.state["chats"].append(chat)
+                chat_type = msg.get("chat", {}).get("type", "private")
+                mention = f"@{self.username}"
+                is_reply_to_me = (msg.get("reply_to_message", {}).get("from", {})
+                                  .get("username") == self.username)
+                if chat_type in ("group", "supergroup") and not (
+                        text.startswith("/") or mention in text or is_reply_to_me):
+                    continue   # в группе реагируем на команды/упоминания/reply
                 self._save()
-                # /ask может занять минуты — отвечаем из отдельного потока
-                threading.Thread(
-                    target=lambda c=chat, t=text: self.send(c, route(t, self.studio)),
-                    daemon=True).start()
+                # ответы могут занять минуты — каждый в своём потоке
+                threading.Thread(target=self.handle, args=(chat, text),
+                                 daemon=True).start()
+
+    def handle(self, chat: int, text: str) -> None:
+        clean = text.replace(f"@{self.username}", "").strip()
+        if clean.startswith("/"):
+            self.send(chat, route(clean, self.studio))
+            return
+        # свободный текст -> интент-роутер studiod (/chat) с липким контекстом
+        try:
+            r = self.studio.chat(clean, self.state["ctx"].get(str(chat)))
+            if r.get("project"):
+                self.state["ctx"][str(chat)] = r["project"]
+                self._save()
+            self.send(chat, r.get("reply") or f"ошибка: {r.get('error')}")
+        except Exception as e:
+            self.send(chat, f"⚠️ {e}")
 
 
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--api", default="http://127.0.0.1:8500")
     args = ap.parse_args()
-    token = os.environ.get("TELEGRAM_BOT_TOKEN")
+    token_file = STATE_FILE.parent / "telegram.token"
+    token = os.environ.get("TELEGRAM_BOT_TOKEN") or (
+        token_file.read_text().strip() if token_file.exists() else None)
     if not token:
-        raise SystemExit("нужен TELEGRAM_BOT_TOKEN (создать у @BotFather)")
+        raise SystemExit("нужен TELEGRAM_BOT_TOKEN (env или ~/.studio/telegram.token)")
     Bot(token, StudioClient(args.api)).loop()
 
 

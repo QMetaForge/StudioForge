@@ -181,13 +181,7 @@ def research(name: str, body: dict) -> dict:
             "cards": "workspace/tasks/cards.json"}
 
 
-@app.post("/projects/{name}/ask")
-def ask(name: str, body: dict) -> dict:
-    """Разовый вопрос аналитику: headless-сессия в папке проекта с доступом
-    к knowledge graph и файлам. Синхронно (может занять минуты)."""
-    question = str(body.get("question", "")).strip()
-    if not question:
-        return {"ok": False, "error": "нужен question"}
+def _analyst_answer(name: str, question: str, stub: bool = False) -> str:
     reg = studio.load_registry()
     p = studio.project(reg, name)
     system = (Path(__file__).parent / "prompts" / "analyst.md").read_text()
@@ -195,17 +189,123 @@ def ask(name: str, body: dict) -> dict:
               "Ответь по фактическому состоянию проекта (граф/файлы), "
               "кратко, с указанием источников. Это разовый вопрос — "
               "полный отчёт не нужен.")
+    if stub:
+        from engine.llm import StubLLM
+        return StubLLM().complete(system, prompt)
+    from engine.llm import ClaudeCodeLLM
+    llm = ClaudeCodeLLM(cwd=p["home"],
+                        allowed_tools=["Bash(graphify:*)", "Read", "Grep", "Glob"])
+    return llm.complete(system, prompt)
+
+
+@app.post("/projects/{name}/ask")
+def ask(name: str, body: dict) -> dict:
+    """Разовый вопрос аналитику: headless-сессия в папке проекта с доступом
+    к knowledge graph и файлам. Синхронно (может занять минуты)."""
+    question = str(body.get("question", "")).strip()
+    if not question:
+        return {"ok": False, "error": "нужен question"}
     try:
-        if body.get("llm") == "stub":
-            from engine.llm import StubLLM
-            answer = StubLLM().complete(system, prompt)
+        return {"ok": True,
+                "answer": _analyst_answer(name, question, body.get("llm") == "stub")}
+    except Exception as e:
+        return {"ok": False, "error": str(e)[-300:]}
+
+
+def _catalog() -> "list[dict]":
+    """Каталог проектов для роутера: имя + идея из спеки."""
+    import yaml as _yaml
+    out = []
+    reg = studio.load_registry()
+    for name, p in reg["projects"].items():
+        idea = ""
+        spec_path = Path(p.get("spec", ""))
+        if spec_path.exists():
+            try:
+                spec = _yaml.safe_load(spec_path.read_text())
+                idea = str((spec.get("product") or {}).get("idea", ""))[:220]
+            except Exception:
+                pass
+        out.append({"name": name, "idea": idea,
+                    "state": studio.read_state(Path(p["home"])).get("state")})
+    return out
+
+
+ROUTER_SYSTEM = """You are the intent router of an AI product studio.
+Given the project catalog and a chat message (Russian or English), decide:
+- project: which project the message is about (exact name from the catalog;
+  use default_project if the message doesn't name one; null if impossible)
+- intent: one of
+  ask        — a question to answer about the project
+  research   — start an internal research run (goal stated)
+  strategy   — start market/audience/communication research (рынок, ЦА,
+               конкуренты, продвижение, коммуникационная стратегия)
+  status     — asking how the project is doing
+  smalltalk  — greeting/off-topic; craft a short helpful reply
+- text: the cleaned goal/question (for ask/research/strategy)
+- reply: only for smalltalk — your short answer
+
+Answer with ONLY a JSON object: {"project":..., "intent":..., "text":..., "reply":...}"""
+
+
+@app.post("/chat")
+def chat(body: dict) -> dict:
+    """Свободное сообщение (телеграм-группа и т.п.): роутинг по проектам
+    и намерению, затем действие. Синхронно для ask/status."""
+    message = str(body.get("message", "")).strip()
+    if not message:
+        return {"ok": False, "error": "пустое сообщение"}
+    default_project = body.get("default_project")
+    stub = body.get("llm") == "stub"
+    catalog = _catalog()
+
+    prompt = json.dumps({"catalog": catalog, "default_project": default_project,
+                         "message": message}, ensure_ascii=False)
+    try:
+        if stub:
+            decision = {"project": default_project or (catalog[0]["name"] if catalog else None),
+                        "intent": "ask", "text": message}
         else:
             from engine.llm import ClaudeCodeLLM
-            llm = ClaudeCodeLLM(
-                cwd=p["home"],
-                allowed_tools=["Bash(graphify:*)", "Read", "Grep", "Glob"])
-            answer = llm.complete(system, prompt)
-        return {"ok": True, "answer": answer}
+            router = ClaudeCodeLLM(model="claude-haiku-4-5")  # быстрый дешёвый роутер
+            raw = router.complete(ROUTER_SYSTEM, prompt)
+            start, end = raw.find("{"), raw.rfind("}")
+            decision = json.loads(raw[start:end + 1])
+    except Exception as e:
+        return {"ok": False, "error": f"router: {str(e)[-200:]}"}
+
+    intent = decision.get("intent")
+    project_name = decision.get("project")
+    text = decision.get("text") or message
+
+    if intent == "smalltalk":
+        return {"ok": True, "reply": decision.get("reply") or "🏭 Я студийный бот; /help",
+                "project": project_name}
+    if not project_name or project_name not in {c["name"] for c in catalog}:
+        names = ", ".join(c["name"] for c in catalog) or "—"
+        return {"ok": True, "project": None,
+                "reply": f"Не понял, о каком проекте речь. Есть: {names}. "
+                         f"Уточни: «в проекте X …»"}
+    if intent in ("research", "strategy"):
+        scenario = "market_research" if intent == "strategy" else "research"
+        r = research(project_name, {"goal": text, "scenario": scenario,
+                                    **({"llm": "stub"} if stub else {})})
+        icon = "📈" if intent == "strategy" else "🔬"
+        return {"ok": True, "project": project_name,
+                "reply": f"{icon} {project_name}: запустил {scenario} — «{text[:120]}». "
+                         f"Тред {r.get('thread')}; готовность: /report {project_name}"}
+    if intent == "status":
+        r = report(project_name)
+        k = r.get("knowledge")
+        return {"ok": True, "project": project_name,
+                "reply": f"📊 {project_name}: {r['status'].get('state')} | "
+                         f"агентов {len(r.get('agents', []))}, "
+                         f"артефактов {len(r.get('artifacts', []))}"
+                         + (f", граф {k['nodes']} узлов" if k else "")}
+    # default: ask
+    try:
+        answer = _analyst_answer(project_name, text, stub)
+        return {"ok": True, "project": project_name, "reply": "🧠 " + answer[:3800]}
     except Exception as e:
         return {"ok": False, "error": str(e)[-300:]}
 
