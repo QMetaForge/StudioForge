@@ -241,11 +241,21 @@ Given the project catalog and a chat message (Russian or English), decide:
   strategy   — start market/audience/communication research (рынок, ЦА,
                конкуренты, продвижение, коммуникационная стратегия)
   status     — asking how the project is doing
+  create     — they want a NEW project that is NOT in the catalog
+               («хотим сделать новую игру», «принципиально новый проект»)
   smalltalk  — greeting/off-topic; craft a short helpful reply
-- text: the cleaned goal/question (for ask/research/strategy)
+- text: the cleaned goal/question/product idea
+- name: for create only — invent a short latin kebab-case project name from the idea
+- followup: for create only — "strategy" if they also asked to research the
+  market/audience/potential, "research" for internal research, else null
 - reply: only for smalltalk — your short answer
 
-Answer with ONLY a JSON object: {"project":..., "intent":..., "text":..., "reply":...}"""
+Use the chat history (provided) to resolve context: «принципиально новый
+проект» after a message about a browser mini-game means create with that idea;
+«а теперь …» refers to the same project as before.
+
+Answer with ONLY a JSON object:
+{"project":..., "intent":..., "text":..., "name":..., "followup":..., "reply":...}"""
 
 
 @app.post("/chat")
@@ -256,11 +266,13 @@ def chat(body: dict) -> dict:
     if not message:
         return {"ok": False, "error": "пустое сообщение"}
     default_project = body.get("default_project")
+    history = body.get("history") or []          # последние реплики чата
     stub = body.get("llm") == "stub"
     catalog = _catalog()
 
     prompt = json.dumps({"catalog": catalog, "default_project": default_project,
-                         "message": message}, ensure_ascii=False)
+                         "history": history, "message": message},
+                        ensure_ascii=False)
     try:
         if stub:
             decision = {"project": default_project or (catalog[0]["name"] if catalog else None),
@@ -278,6 +290,25 @@ def chat(body: dict) -> dict:
     project_name = decision.get("project")
     text = decision.get("text") or message
 
+    if intent == "create":
+        import re as _re, time as _time
+        name = decision.get("name") or f"proj-{int(_time.time())}"
+        name = _re.sub(r"[^a-z0-9-]", "-", name.lower()).strip("-") or f"proj-{int(_time.time())}"
+        r = create_project({"name": name, "idea": text})
+        if not r.get("ok"):
+            return {"ok": True, "reply": f"не смог создать проект: {r.get('error')}"}
+        reply = f"✚ Создал проект «{name}»: {text[:140]}"
+        followup = decision.get("followup")
+        if followup in ("strategy", "research"):
+            scen = "market_research" if followup == "strategy" else "research"
+            rr = research(name, {"goal": text, "scenario": scen,
+                                 **({"llm": "stub"} if stub else {})})
+            icon = "📈" if scen == "market_research" else "🔬"
+            reply += (f"\n{icon} Запустил {scen} (тред {rr.get('thread')}) — "
+                      f"отчёт пришлю сюда, как будет готов.")
+        else:
+            reply += f"\nЗапустить разработку: /run {name}; исследование рынка: «исследуй рынок для {name}»"
+        return {"ok": True, "project": name, "reply": reply}
     if intent == "smalltalk":
         return {"ok": True, "reply": decision.get("reply") or "🏭 Я студийный бот; /help",
                 "project": project_name}

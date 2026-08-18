@@ -58,9 +58,11 @@ class StudioClient:
                          {"goal": goal, "scenario": scenario})
     def ask(self, name: str, question: str) -> dict:
         return http_json(f"{self.base}/projects/{name}/ask", {"question": question})
-    def chat(self, message: str, default_project: "str | None") -> dict:
+    def chat(self, message: str, default_project: "str | None",
+             history: "list | None" = None) -> dict:
         return http_json(f"{self.base}/chat",
-                         {"message": message, "default_project": default_project})
+                         {"message": message, "default_project": default_project,
+                          "history": history or []})
 
 
 GLYPH = {"new": "○", "running": "◐", "waiting_gate": "◑", "done": "●",
@@ -138,6 +140,7 @@ class Bot:
                       if STATE_FILE.exists() else {"offset": 0, "chats": []})
         self.state.setdefault("ctx", {})            # chat_id -> липкий проект
         self.state.setdefault("allowed_chats", [])  # lock: работаем только тут
+        self.state.setdefault("hist", {})           # chat_id -> последние реплики
         me = http_json(f"{self.api}/getMe")
         self.username = me["result"]["username"]
         print(f"telegram bot: @{self.username}")
@@ -253,13 +256,19 @@ class Bot:
         if clean.startswith("/"):
             self.send(chat, route(clean, self.studio))
             return
-        # свободный текст -> интент-роутер studiod (/chat) с липким контекстом
+        # свободный текст -> интент-роутер studiod (/chat): липкий проект +
+        # диалоговая история чата (контекст «а теперь…», «новый проект»)
         try:
-            r = self.studio.chat(clean, self.state["ctx"].get(str(chat)))
+            hist = self.state["hist"].setdefault(str(chat), [])
+            r = self.studio.chat(clean, self.state["ctx"].get(str(chat)), hist)
+            reply = r.get("reply") or f"ошибка: {r.get('error')}"
             if r.get("project"):
                 self.state["ctx"][str(chat)] = r["project"]
-                self._save()
-            self.send(chat, r.get("reply") or f"ошибка: {r.get('error')}")
+            hist.append({"user": clean[:300]})
+            hist.append({"bot": reply[:300]})
+            del hist[:-10]
+            self._save()
+            self.send(chat, reply)
         except Exception as e:
             self.send(chat, f"⚠️ {e}")
 
