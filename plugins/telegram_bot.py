@@ -50,8 +50,9 @@ class StudioClient:
         return http_json(f"{self.base}/projects/{name}/run", {"llm": "claude-code", "yes": True})
     def approve(self, name: str) -> dict: return http_json(f"{self.base}/projects/{name}/approve", {})
     def reject(self, name: str) -> dict: return http_json(f"{self.base}/projects/{name}/reject", {})
-    def research(self, name: str, goal: str) -> dict:
-        return http_json(f"{self.base}/projects/{name}/research", {"goal": goal})
+    def research(self, name: str, goal: str, scenario: str = "research") -> dict:
+        return http_json(f"{self.base}/projects/{name}/research",
+                         {"goal": goal, "scenario": scenario})
     def ask(self, name: str, question: str) -> dict:
         return http_json(f"{self.base}/projects/{name}/ask", {"question": question})
 
@@ -68,7 +69,9 @@ def route(text: str, studio: StudioClient) -> str:
         if cmd in ("/start", "/help"):
             return ("🏭 AI Studio\n/projects /gates\n/approve|/reject <proj>\n"
                     "/run <proj>\n/report <proj>\n/research <proj> <цель>\n"
-                    "/ask <proj> <вопрос>")
+                    "/ask <proj> <вопрос>\n"
+                    "/strategy <proj> <цель> — ИИ-стратег: рынок, ЦА,\n"
+                    "  коммуникационная стратегия (реальный веб-поиск)")
         if cmd == "/projects":
             rows = [f"{GLYPH.get(p['status']['state'], '?')} {p['name']} — {p['status']['state']}"
                     for p in studio.projects()]
@@ -83,9 +86,11 @@ def route(text: str, studio: StudioClient) -> str:
                     out.append(f"◑ {g['project']}: {gate.get('pipeline')} — {gate.get('reason')}")
                 out.append(f"   /approve {g['project']}  |  /reject {g['project']}")
             return "\n".join(out)
-        if cmd in ("/approve", "/reject", "/run", "/report", "/research", "/ask"):
+        if cmd in ("/approve", "/reject", "/run", "/report", "/research",
+                   "/strategy", "/ask"):
             if len(parts) < 2:
-                return f"формат: {cmd} <project>" + (" <текст>" if cmd in ("/research", "/ask") else "")
+                return f"формат: {cmd} <project>" + (
+                    " <текст>" if cmd in ("/research", "/strategy", "/ask") else "")
             name = parts[1]
             if cmd == "/approve":
                 studio.approve(name); return f"✔ approve {name} — воркер перезапущен"
@@ -103,9 +108,11 @@ def route(text: str, studio: StudioClient) -> str:
                         + (f"📚 граф: {k['nodes']} узлов" if k else ""))
             if len(parts) < 3:
                 return f"формат: {cmd} <project> <текст>"
-            if cmd == "/research":
-                r = studio.research(name, parts[2])
-                return (f"🔬 исследование запущено (тред {r.get('thread')}).\n"
+            if cmd in ("/research", "/strategy"):
+                scen = "market_research" if cmd == "/strategy" else "research"
+                r = studio.research(name, parts[2], scen)
+                icon = "📈" if scen == "market_research" else "🔬"
+                return (f"{icon} запущено (тред {r.get('thread')}).\n"
                         f"Отчёт: {r.get('report')}; карточки: {r.get('cards')}.\n"
                         f"Готовность: /report {name}") if r.get("ok") else f"ошибка: {r.get('error')}"
             r = studio.ask(name, parts[2])   # /ask — синхронно, ждём ответ

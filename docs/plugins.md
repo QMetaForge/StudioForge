@@ -27,6 +27,15 @@ goal ──► analyst (tools: graphify + Read/Grep/Glob, ревью крити�
   в папке проекта с доступом к графу и файлам. Проверено вживую: на вопрос
   о подсчёте очков аналитик ответил с точными file:line и формулой.
 
+## ИИ-стратег (scenarios/market_research.yaml)
+
+Тот же паттерн, что research, но наружу: **strategist** с реальным
+веб-поиском (WebSearch/WebFetch) + знанием продукта из графа. Отчёт:
+потенциал рынка с источниками, конкуренты, 2-3 сегмента ЦА с выбором
+основного, коммуникационная стратегия по каналам, риски и дешёвые тесты
+гипотез → карточки задач. Запуск: телеграм `/strategy <proj> <цель>` или
+`POST /projects/{name}/research {"goal": "...", "scenario": "market_research"}`.
+
 ## Telegram-бот (plugins/telegram_bot.py)
 
 Подключаемый плагин: знает только REST studiod, ядро не трогает,
@@ -39,7 +48,7 @@ make start                      # studiod должен работать
 ```
 
 Команды: `/projects`, `/gates`, `/approve|/reject <proj>`, `/run <proj>`,
-`/report <proj>`, `/research <proj> <цель>`, `/ask <proj> <вопрос>`.
+`/report <proj>`, `/research <proj> <цель>`, `/strategy <proj> <цель>`, `/ask <proj> <вопрос>`.
 Плюс push: бот сам присылает уведомление, когда какой-то проект встал на
 human-гейт (поллинг /gates каждые 30с, подписка чата — по /start).
 

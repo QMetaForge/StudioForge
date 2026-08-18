@@ -168,12 +168,16 @@ def research(name: str, body: dict) -> dict:
         return {"ok": False, "error": "нужна goal"}
     reg = studio.load_registry()
     p = studio.project(reg, name)
-    thread = f"research-{int(_time.time())}"
+    scenario = body.get("scenario") or "research"   # research | market_research
+    if scenario not in ("research", "market_research"):
+        return {"ok": False, "error": f"неизвестный сценарий: {scenario}"}
+    thread = f"{scenario}-{int(_time.time())}"
     llm = body.get("llm") or p.get("run_opts", {}).get("llm") or "claude-code"
     studio.spawn_worker(p, ["--yes", "--goal", goal, "--llm", llm],
-                        scenario="research", thread=thread)
+                        scenario=scenario, thread=thread)
     return {"ok": True, "thread": thread,
-            "report": "artifacts/research/report.md",
+            "scenario": scenario,
+            "report": f"artifacts/{'strategy' if scenario == 'market_research' else 'research'}/report.md",
             "cards": "workspace/tasks/cards.json"}
 
 

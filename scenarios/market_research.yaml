@@ -1,0 +1,28 @@
+scenario: market_research
+description: >
+  ИИ-стратег: исследует рынок и аудиторию продукта с реальным веб-поиском —
+  потенциал рынка, конкуренты, целевые сегменты (кого таргетить и почему),
+  коммуникационная стратегия по каналам. Отчёт ревьюится, превращается в
+  карточки задач и индексируется в память проекта. Запуск: телеграм
+  /strategy <proj> <цель> или POST /research {"scenario":"market_research"}.
+
+pipelines:
+  strategy:
+    agent: strategist
+    task: >
+      Исследуй цель из "## Research goal": потенциал рынка, конкуренты,
+      целевая аудитория, коммуникационная стратегия. Продукт бери из
+      контекста проекта, рынок — из живого веб-поиска с источниками.
+    output: report
+    tools: ["WebSearch", "WebFetch", "Bash(graphify:*)", "Read", "Grep", "Glob"]
+    review: {agent: critic}
+    cache: false
+
+  task_cards:
+    agent: task_writer
+    task: Преобразуй стратегический отчёт в карточки задач (маркетинг/валидация).
+    output: cards-notes
+    depends_on: strategy
+    mode: files
+    workspace: tasks
+    cache: false
