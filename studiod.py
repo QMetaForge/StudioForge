@@ -20,6 +20,7 @@ import threading
 from pathlib import Path
 
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
+from fastapi.responses import FileResponse
 from fastapi.middleware.cors import CORSMiddleware
 
 import studio
@@ -158,6 +159,42 @@ def project_file(name: str, path: str) -> dict:
     return {"ok": True, "path": path, "content": target.read_text()[:40000]}
 
 
+@app.get("/projects/{name}/download")
+def download(name: str, path: str):
+    """Файл проекта как вложение (для телеграм-бота и т.п.)."""
+    reg = studio.load_registry()
+    p = studio.project(reg, name)
+    home = Path(p["home"]).resolve()
+    target = (home / path).resolve()
+    if not str(target).startswith(str(home)) or not target.exists():
+        return {"ok": False, "error": "bad path"}
+    return FileResponse(target, filename=target.name)
+
+
+def _guess_files(name: str, text: str) -> "list[str]":
+    """Какие файлы проекта человек просит прислать."""
+    reg = studio.load_registry()
+    home = Path(studio.project(reg, name)["home"])
+    tl = text.lower()
+    want: "list[str]" = []
+    def add(rel):
+        if (home / rel).exists() and rel not in want:
+            want.append(rel)
+    if any(k in tl for k in ("отчёт", "отчет", "report", "исследован", "стратег")):
+        add("artifacts/strategy/report.md"); add("artifacts/research/report.md")
+    if any(k in tl for k in ("карточк", "задач", "cards", "task")):
+        add("workspace/tasks/CARDS.md"); add("workspace/tasks/cards.json")
+    if any(k in tl for k in ("лого", "logo")):
+        add("workspace/brand/logo.svg")
+    if any(k in tl for k in ("брендбук", "brand")):
+        add("workspace/brand/brandbook.md")
+    if not want:   # дефолт: свежие отчёты, потом карточки
+        for rel in ("artifacts/strategy/report.md", "artifacts/research/report.md",
+                    "workspace/tasks/CARDS.md"):
+            add(rel)
+    return want[:4]
+
+
 @app.post("/projects/{name}/research")
 def research(name: str, body: dict) -> dict:
     """Агент-аналитик: исследование цели в контексте проекта.
@@ -243,6 +280,8 @@ Given the project catalog and a chat message (Russian or English), decide:
   status     — asking how the project is doing
   create     — they want a NEW project that is NOT in the catalog
                («хотим сделать новую игру», «принципиально новый проект»)
+  file       — they ask to SEND/attach a file/report/cards
+               («пришли отчёт», «скинь карточки задач», «покажи файл»)
   smalltalk  — greeting/off-topic; craft a short helpful reply
 - text: the cleaned goal/question/product idea
 - name: for create only — invent a short latin kebab-case project name from the idea
@@ -333,6 +372,14 @@ def chat(body: dict) -> dict:
         return {"ok": True, "project": project_name,
                 "reply": f"{icon} {project_name}: запустил {scenario} — «{text[:120]}». "
                          f"Тред {r.get('thread')}; готовность: /report {project_name}"}
+    if intent == "file":
+        files = _guess_files(project_name, text)
+        if not files:
+            return {"ok": True, "project": project_name,
+                    "reply": f"не нашёл подходящих файлов в {project_name}"}
+        return {"ok": True, "project": project_name,
+                "reply": f"📎 {project_name}: прикладываю {len(files)} файл(а)",
+                "files": files}
     if intent == "status":
         r = report(project_name)
         k = r.get("knowledge")

@@ -30,6 +30,11 @@ from pathlib import Path
 STATE_FILE = Path(os.environ.get("STUDIO_HOME", Path.home() / ".studio")) / "telegram.json"
 
 
+def http_bytes(url: str, timeout: int = 120) -> bytes:
+    with urllib.request.urlopen(url, timeout=timeout) as r:
+        return r.read()
+
+
 def http_json(url: str, payload: "dict | None" = None, timeout: int = 900) -> dict:
     data = json.dumps(payload).encode() if payload is not None else None
     req = urllib.request.Request(
@@ -152,6 +157,29 @@ class Bot:
     def send(self, chat_id: int, text: str) -> None:
         http_json(f"{self.api}/sendMessage", {"chat_id": chat_id, "text": text})
 
+    def send_document(self, chat_id: int, filename: str, data: bytes,
+                      caption: str = "") -> None:
+        boundary = "----studio-boundary-7fa91"
+        parts = []
+        for k, v in (("chat_id", str(chat_id)), ("caption", caption[:1000])):
+            parts.append(f"--{boundary}\r\nContent-Disposition: form-data; "
+                         f"name=\"{k}\"\r\n\r\n{v}\r\n".encode())
+        parts.append(f"--{boundary}\r\nContent-Disposition: form-data; "
+                     f"name=\"document\"; filename=\"{filename}\"\r\n"
+                     f"Content-Type: application/octet-stream\r\n\r\n".encode())
+        body = b"".join(parts) + data + f"\r\n--{boundary}--\r\n".encode()
+        req = urllib.request.Request(
+            f"{self.api}/sendDocument", data=body,
+            headers={"Content-Type": f"multipart/form-data; boundary={boundary}"})
+        urllib.request.urlopen(req, timeout=120).read()
+
+    def attach(self, chat_id: int, project: str, rel_path: str, caption: str = "") -> None:
+        import urllib.parse as _up
+        data = http_bytes(f"{self.studio.base}/projects/{project}/download"
+                          f"?path={_up.quote(rel_path)}")
+        self.send_document(chat_id, rel_path.split("/")[-1], data,
+                           caption or f"{project}: {rel_path}")
+
     def gate_watcher(self) -> None:
         """Push-уведомления о новых гейтах — только в привязанные чаты."""
         seen: "set[str]" = set()
@@ -185,6 +213,7 @@ class Bot:
                     if state == "running" and prev in (None, "new"):
                         continue                      # старт инициировал сам человек
                     text = None
+                    attach_path = None
                     if state == "done":
                         approved = st.get("approved", [])
                         text = (f"✅ {name}: готово, действий не требуется.\n"
@@ -193,6 +222,7 @@ class Bot:
                             path = ("artifacts/strategy/report.md"
                                     if thread.startswith("market_research")
                                     else "artifacts/research/report.md")
+                            attach_path = path        # полный отчёт — файлом
                             r = self.studio.file(name, path)
                             if r.get("ok"):
                                 body = r["content"]
@@ -216,6 +246,11 @@ class Bot:
                     if text:
                         for chat in self.state["allowed_chats"]:
                             self.send(chat, text)
+                            if attach_path:
+                                try:
+                                    self.attach(chat, name, attach_path)
+                                except Exception:
+                                    pass
                 first_pass = False
             except Exception:
                 pass
@@ -278,6 +313,11 @@ class Bot:
             del hist[:-10]
             self._save()
             self.send(chat, reply)
+            for rel in r.get("files", []) or []:      # интент file: вложения
+                try:
+                    self.attach(chat, r["project"], rel)
+                except Exception as e:
+                    self.send(chat, f"⚠️ не смог приложить {rel}: {e}")
         except Exception as e:
             self.send(chat, f"⚠️ {e}")
 
