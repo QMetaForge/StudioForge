@@ -280,6 +280,8 @@ Given the project catalog and a chat message (Russian or English), decide:
   status     — asking how the project is doing
   create     — they want a NEW project that is NOT in the catalog
                («хотим сделать новую игру», «принципиально новый проект»)
+  portfolio  — they ask WHICH projects exist («какие проекты есть?»,
+               «покажи портфель», «список проектов»); project may be null
   file       — they ask to SEND/attach a file/report/cards
                («пришли отчёт», «скинь карточки задач», «покажи файл»)
   smalltalk  — greeting/off-topic; craft a short helpful reply
@@ -337,6 +339,14 @@ def chat(body: dict) -> dict:
     project_name = decision.get("project")
     text = decision.get("text") or message
 
+    if intent == "portfolio":
+        glyph = {"new": "○", "running": "◐", "waiting_gate": "◑",
+                 "done": "●", "failed": "✕", "crashed": "✕"}
+        rows = [f"{glyph.get(c['state'], '?')} {c['name']} — {c['state']}"
+                + (f": {c['idea'][:80]}" if c.get("idea") else "")
+                for c in catalog]
+        return {"ok": True, "project": default_project,
+                "reply": "🏭 Портфель:\n" + ("\n".join(rows) or "пусто")}
     if intent == "create":
         import re as _re, time as _time
         name = decision.get("name") or f"proj-{int(_time.time())}"
