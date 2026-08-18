@@ -254,6 +254,14 @@ Use the chat history (provided) to resolve context: «принципиально
 проект» after a message about a browser mini-game means create with that idea;
 «а теперь …» refers to the same project as before.
 
+Disambiguation, follow strictly:
+- status is ONLY about progress/state: «как дела», «статус», «готово?»,
+  «что сейчас происходит».
+- ANY question about the CONTENT of the project or its reports is ask:
+  «какие главные выводы по рынку?», «что показало исследование?», «кто ЦА?»,
+  «какие задачи предложены?», «почему такой вывод?» -> ask.
+- When unsure between status and ask, choose ask.
+
 Answer with ONLY a JSON object:
 {"project":..., "intent":..., "text":..., "name":..., "followup":..., "reply":...}"""
 
