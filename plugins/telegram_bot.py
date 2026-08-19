@@ -30,6 +30,29 @@ from pathlib import Path
 STATE_FILE = Path(os.environ.get("STUDIO_HOME", Path.home() / ".studio")) / "telegram.json"
 
 
+def md2tg(text: str) -> str:
+    """Markdown от моделей -> телеграм-HTML (безопасное подмножество)."""
+    import html
+    import re
+    blocks: "list[str]" = []
+    def stash(m):
+        blocks.append(m.group(1))
+        return f"\x00{len(blocks) - 1}\x00"
+    text = re.sub(r"```[a-zA-Z]*\n?(.*?)```", stash, text, flags=re.S)
+    text = html.escape(text)
+    text = re.sub(r"^#{1,6}\s*(.+)$", r"<b>\1</b>", text, flags=re.M)   # ## H -> bold
+    text = re.sub(r"\*\*(.+?)\*\*", r"<b>\1</b>", text)               # **b**
+    text = re.sub(r"(?<!\w)_([^_\n]+)_(?!\w)", r"<i>\1</i>", text)     # _i_
+    text = re.sub(r"`([^`\n]+)`", r"<code>\1</code>", text)             # `code`
+    text = re.sub(r"\[([^\]]+)\]\((https?://[^)]+)\)",
+                  r'<a href="\2">\1</a>', text)                          # [t](url)
+    text = re.sub(r"^\s*[-*]\s+", "• ", text, flags=re.M)               # bullets
+    text = re.sub(r"^-{3,}$", "", text, flags=re.M)                       # ---
+    for i, b in enumerate(blocks):
+        text = text.replace(f"\x00{i}\x00", f"<pre>{html.escape(b)}</pre>")
+    return text
+
+
 def http_bytes(url: str, timeout: int = 120) -> bytes:
     with urllib.request.urlopen(url, timeout=timeout) as r:
         return r.read()
@@ -156,7 +179,13 @@ class Bot:
         STATE_FILE.write_text(json.dumps(self.state))
 
     def send(self, chat_id: int, text: str) -> None:
-        http_json(f"{self.api}/sendMessage", {"chat_id": chat_id, "text": text})
+        try:
+            http_json(f"{self.api}/sendMessage",
+                      {"chat_id": chat_id, "text": md2tg(text),
+                       "parse_mode": "HTML",
+                       "disable_web_page_preview": True})
+        except Exception:   # кривой HTML -> откат на plain
+            http_json(f"{self.api}/sendMessage", {"chat_id": chat_id, "text": text})
 
     def typing(self, chat_id: int) -> None:
         try:
