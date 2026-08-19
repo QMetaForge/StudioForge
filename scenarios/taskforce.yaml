@@ -1,0 +1,23 @@
+scenario: taskforce
+description: >
+  Рабочий отряд: выполнить конкретный заказ в существующем проекте
+  («проработай вселенную и персонажей», «напиши библию мира», «сделай
+  спеку X») и вернуться с готовыми файлами. Исполнитель заземляется в
+  контексте проекта (граф + артефакты), критик ревьюит результат.
+  Запуск: телеграм «сделай/проработай …» или POST /research
+  {"scenario":"taskforce"}.
+
+pipelines:
+  work:
+    agent: worker
+    task: >
+      Выполни заказ из секции "## Research goal" брифа. Результат —
+      готовые файлы, не планы.
+    output: work-notes
+    depends_on: []
+    mode: files
+    workspace: "."
+    tools: ["Bash(graphify:*)", "Read", "Grep", "Glob"]
+    review: {agent: critic}
+    budget: 2
+    cache: false

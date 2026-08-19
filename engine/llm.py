@@ -71,7 +71,8 @@ class ClaudeCodeLLM(BaseLLM):
 
     def __init__(self, model: "str | None" = None,
                  allowed_tools: "list[str] | None" = None,
-                 timeout: int = 1800, cwd: "Path | str | None" = None):
+                 timeout: int = 1800, cwd: "Path | str | None" = None,
+                 disallowed_tools: "list[str] | None" = None):
         if not shutil.which("claude"):
             raise FileNotFoundError("claude CLI not found in PATH")
         self.model = model
@@ -80,6 +81,7 @@ class ClaudeCodeLLM(BaseLLM):
         # cwd = project home: sessions belong to the project workspace, so
         # visualizers watching that workspace (Pixel Agents) see the agents
         self.cwd = str(cwd) if cwd else None
+        self.disallowed_tools = disallowed_tools or []
         self.usage = {"calls": 0, "retries": 0}
         # on_progress(partial_text) — called (throttled) while the model
         # generates; wired by the runner to emit agent.thinking events
@@ -97,6 +99,8 @@ class ClaudeCodeLLM(BaseLLM):
             cmd += ["--allowedTools", ",".join(allowed)]
         else:
             cmd += ["--tools", ""]  # pure generation: no tool loop
+        if self.disallowed_tools:
+            cmd += ["--disallowedTools", ",".join(self.disallowed_tools)]
         env = {**os.environ,
                "PATH": f"{Path(__file__).parent.parent / '.venv' / 'bin'}:{os.environ.get('PATH', '')}"}
         # cross-process limit: shared by every project's worker

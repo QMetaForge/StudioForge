@@ -269,10 +269,13 @@ class Bot:
                         approved = st.get("approved", [])
                         text = (f"✅ {name}: готово, действий не требуется.\n"
                                 f"(тред «{thread}», {len(approved)} pipelines)")
-                        if thread.startswith(("research", "market_research")):
-                            path = ("artifacts/strategy/report.md"
-                                    if thread.startswith("market_research")
-                                    else "artifacts/research/report.md")
+                        if thread.startswith(("research", "market_research", "taskforce")):
+                            if thread.startswith("market_research"):
+                                path = "artifacts/strategy/report.md"
+                            elif thread.startswith("taskforce"):
+                                path = "artifacts/work/work-notes.md"
+                            else:
+                                path = "artifacts/research/report.md"
                             attach_path = path        # полный отчёт — файлом
                             r = self.studio.file(name, path)
                             if r.get("ok"):

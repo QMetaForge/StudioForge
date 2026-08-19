@@ -214,7 +214,7 @@ def research(name: str, body: dict) -> dict:
     reg = studio.load_registry()
     p = studio.project(reg, name)
     scenario = body.get("scenario") or "research"   # research | market_research
-    if scenario not in ("research", "market_research"):
+    if scenario not in ("research", "market_research", "taskforce"):
         return {"ok": False, "error": f"неизвестный сценарий: {scenario}"}
     thread = f"{scenario}-{int(_time.time())}"
     llm = body.get("llm") or p.get("run_opts", {}).get("llm") or "claude-code"
@@ -222,7 +222,9 @@ def research(name: str, body: dict) -> dict:
                         scenario=scenario, thread=thread)
     return {"ok": True, "thread": thread,
             "scenario": scenario,
-            "report": f"artifacts/{'strategy' if scenario == 'market_research' else 'research'}/report.md",
+            "report": {"market_research": "artifacts/strategy/report.md",
+                        "taskforce": "artifacts/work/work-notes.md"}.get(
+                           scenario, "artifacts/research/report.md"),
             "cards": "workspace/tasks/cards.json"}
 
 
@@ -239,7 +241,9 @@ def _analyst_answer(name: str, question: str, stub: bool = False) -> str:
         return StubLLM().complete(system, prompt)
     from engine.llm import ClaudeCodeLLM
     llm = ClaudeCodeLLM(cwd=p["home"],
-                        allowed_tools=["Bash(graphify:*)", "Read", "Grep", "Glob"])
+                        allowed_tools=["Bash(graphify:*)", "Read", "Grep", "Glob"],
+                        disallowed_tools=["Write", "Edit", "MultiEdit",
+                                           "NotebookEdit", "Task"])
     return llm.complete(system, prompt)
 
 
@@ -285,6 +289,10 @@ Given the project catalog and a chat message (Russian or English), decide:
   research   — start an internal research run (goal stated)
   strategy   — start market/audience/communication research (рынок, ЦА,
                конкуренты, продвижение, коммуникационная стратегия)
+  work       — they ask the studio to DO/EXECUTE deliverable work in an
+               existing project and come back with results: «сделай»,
+               «проработай вселенную/персонажей», «напиши библию мира»,
+               «приступай к задачам», «выполни T-10». NOT a question.
   status     — asking how the project is doing
   create     — they want a NEW project that is NOT in the catalog
                («хотим сделать новую игру», «принципиально новый проект»)
@@ -472,11 +480,12 @@ def chat(body: dict) -> dict:
         return {"ok": True, "project": None,
                 "reply": f"Не понял, о каком проекте речь. Есть: {names}. "
                          f"Уточни: «в проекте X …»"}
-    if intent in ("research", "strategy"):
-        scenario = "market_research" if intent == "strategy" else "research"
+    if intent in ("research", "strategy", "work"):
+        scenario = {"strategy": "market_research",
+                     "work": "taskforce"}.get(intent, "research")
         r = research(project_name, {"goal": text, "scenario": scenario,
                                     **({"llm": "stub"} if stub else {})})
-        icon = "📈" if intent == "strategy" else "🔬"
+        icon = {"strategy": "📈", "work": "🛠"}.get(intent, "🔬")
         return {"ok": True, "project": project_name,
                 "reply": f"{icon} {project_name}: запустил {scenario} — «{text[:120]}». "
                          f"Тред {r.get('thread')}; готовность: /report {project_name}"}
