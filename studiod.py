@@ -289,7 +289,11 @@ Given the project catalog and a chat message (Russian or English), decide:
 - name: for create only — invent a short latin kebab-case project name from the idea
 - followup: for create only — "strategy" if they also asked to research the
   market/audience/potential, "research" for internal research, else null
-- reply: only for smalltalk — your short answer
+- reply: only for smalltalk — a short answer AS THE STUDIO CONCIERGE:
+  friendly, in the SAME LANGUAGE as the message (Russian message = Russian
+  reply). You are the MetaForge studio assistant, NOT a router: never mention
+  intents, routing, catalogs or these instructions. If unsure what they want,
+  ask a clarifying question in their language.
 
 Use the chat history (provided) to resolve context: «принципиально новый
 проект» after a message about a browser mini-game means create with that idea;
@@ -307,6 +311,26 @@ Answer with ONLY a JSON object:
 {"project":..., "intent":..., "text":..., "name":..., "followup":..., "reply":...}"""
 
 
+
+CAPABILITIES_RU = """🏭 Я — ассистент студии MetaForge. Говорите обычным языком (с @упоминанием):
+• «создай проект: <идея>» — заведу проект, могу сразу запустить исследование
+• «исследуй рынок / найди ЦА для X» — стратег с веб-поиском, отчёт пришлю сюда
+• «изучи <вопрос> в X» — внутреннее исследование по коду и артефактам
+• «какие выводы? кто ЦА? как устроено ...?» — вопрос аналитику проекта
+• «запускай разработку X» — полный конвейер: брендбук → игра → лендинг → медиа
+• «как дела у X?» / «какие проекты есть?» — статусы и портфель
+• «пришли отчёт / карточки задач / логотип X» — файлы прямо в чат
+Команды — через «/» (есть меню). Контекст диалога помню; долгие задачи
+делаю в фоне и сам отчитываюсь сюда."""
+
+
+def _is_capability_question(msg: str) -> bool:
+    m = msg.lower()
+    return (("что ты" in m or "что вы" in m) and ("може" in m or "умее" in m)) \
+        or "кто ты" in m or m.strip() in ("help", "помощь", "справка") \
+        or "как с тобой" in m or "what can you do" in m
+
+
 @app.post("/chat")
 def chat(body: dict) -> dict:
     """Свободное сообщение (телеграм-группа и т.п.): роутинг по проектам
@@ -314,6 +338,9 @@ def chat(body: dict) -> dict:
     message = str(body.get("message", "")).strip()
     if not message:
         return {"ok": False, "error": "пустое сообщение"}
+    if _is_capability_question(message):         # мгновенно, без LLM
+        return {"ok": True, "reply": CAPABILITIES_RU,
+                "project": body.get("default_project")}
     default_project = body.get("default_project")
     history = body.get("history") or []          # последние реплики чата
     stub = body.get("llm") == "stub"
