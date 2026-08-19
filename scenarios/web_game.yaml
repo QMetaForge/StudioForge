@@ -1,0 +1,37 @@
+scenario: web_game
+description: >
+  Публичный конвейер «промпт → играбельная web-игра»: концепт-энхансер
+  усиливает идею пользователя, разработчик собирает canvas-игру одним
+  файлом (verify-loop на node-тестах), паблишер готовит карточку каталога.
+  Без human-гейтов — полный автопилот, бюджетно (sonnet по умолчанию).
+
+pipelines:
+  concept:
+    agent: game_concept
+    task: Усиль идею пользователя из брифа до буильдабельного концепта.
+    output: concept
+    cache: false
+
+  game:
+    agent: game_developer
+    task: >
+      Собери играбельную игру строго по концепту. Палитру и стиль — из
+      секции Visual style концепта (palette.json не требуется).
+    output: build-notes
+    depends_on: concept
+    mode: files
+    workspace: game
+    budget: 3
+    cache: false
+    verify:
+      command: "node smoke.test.mjs"
+      workdir: game
+
+  card:
+    agent: publisher
+    task: Подготовь карточку каталога по концепту и собранной игре.
+    output: card-notes
+    depends_on: [concept, game]
+    mode: files
+    workspace: meta
+    cache: false

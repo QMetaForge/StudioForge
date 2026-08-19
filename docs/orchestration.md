@@ -83,3 +83,29 @@ REST для интеграций: `GET /scenarios`, `POST /projects` (созда
 (клик — открыть текст), файлы workspace (клик — открыть), размер knowledge
 graph. Форма «+ проект» умеет «создать и запустить» в одном действии:
 с гейтами / автопилот / stub-проба.
+
+## Public layer: платформа «промпт → игра» (MVP)
+
+Соцсеть вайб-промптеров: любой пишет фразу — студия строит игру и публикует.
+
+```
+/arcade (витрина) ──промпт──► POST /public/create
+   │                             │ user_token (аноним, localStorage) = скоуп:
+   │                             │ свои проекты в ~/StudioProjects/users/<token>/,
+   │                             │ квота STUDIO_PUBLIC_QUOTA (3 игры/день)
+   │                             ▼
+   │                    scenario web_game (без гейтов, sonnet):
+   │                    game_concept (энхансер идеи) → game_developer
+   │                    (canvas-игра + verify-loop) → publisher (card.json)
+   │                             │ done → автопубликация
+   ▼                             ▼
+GET /public/catalog ◄── /games/<slug>/ (статика) + карточка каталога
+/play/<slug> — iframe игры + описание + управление
+```
+
+- Публикация существующего проекта: `POST /projects/{name}/publish`
+  (так в каталог попал chromadrop).
+- Backend публичных прогонов: `STUDIO_PUBLIC_LLM` (default claude-code).
+- Честные ограничения MVP (roadmap): auth (сейчас аноним-токен), изоляция
+  прогонов только namespace'ом (нужны docker-песочницы для verify),
+  модерация каталога, домены/хостинг наружу.

@@ -21,11 +21,19 @@ from pathlib import Path
 
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
 from fastapi.middleware.cors import CORSMiddleware
 
 import studio
 
 app = FastAPI(title="studiod")
+
+# --- Public layer: публикация игр и каталог ---------------------------------
+PUBLIC_DIR = studio.STUDIO_HOME / "public"
+GAMES_DIR = PUBLIC_DIR / "games"
+CATALOG = PUBLIC_DIR / "catalog.json"
+GAMES_DIR.mkdir(parents=True, exist_ok=True)
+app.mount("/games", StaticFiles(directory=GAMES_DIR, html=True), name="games")
 app.add_middleware(CORSMiddleware, allow_origins=["*"],
                    allow_methods=["*"], allow_headers=["*"])
 
@@ -520,6 +528,144 @@ def reject(name: str) -> dict:
 def stop(name: str) -> dict:
     studio.cmd_stop(_Args(name=name))
     return {"ok": True}
+
+
+# --- Public layer ------------------------------------------------------------
+
+def _load_catalog() -> list:
+    return json.loads(CATALOG.read_text()) if CATALOG.exists() else []
+
+
+def _save_catalog(cat: list) -> None:
+    CATALOG.write_text(json.dumps(cat, ensure_ascii=False, indent=2))
+
+
+def _publish(name: str) -> dict:
+    """done-проект -> статика игры в /games/<slug> + карточка в каталоге."""
+    import shutil as _shutil
+    import time as _time
+    reg = studio.load_registry()
+    p = studio.project(reg, name)
+    home = Path(p["home"])
+    game = home / "workspace" / "game"
+    if not (game / "index.html").exists():
+        return {"ok": False, "error": "нет собранной игры (workspace/game/index.html)"}
+    slug = p.get("slug") or name
+    target = GAMES_DIR / slug
+    if target.exists():
+        _shutil.rmtree(target)
+    _shutil.copytree(game, target)
+    card = {}
+    card_file = home / "workspace" / "meta" / "card.json"
+    if card_file.exists():
+        try:
+            card = json.loads(card_file.read_text())
+        except ValueError:
+            pass
+    entry = {
+        "slug": slug,
+        "title": card.get("title") or name,
+        "tagline": card.get("tagline", ""),
+        "description": card.get("description", ""),
+        "emoji": card.get("emoji", "🎮"),
+        "controls": card.get("controls", ""),
+        "tags": card.get("tags", []),
+        "author": (p.get("owner") or "studio")[:8],
+        "project": name,
+        "published_at": _time.strftime("%Y-%m-%dT%H:%M:%SZ", _time.gmtime()),
+    }
+    cat = [c for c in _load_catalog() if c["slug"] != slug]
+    cat.insert(0, entry)
+    _save_catalog(cat)
+    return {"ok": True, "slug": slug, "play": f"/games/{slug}/"}
+
+
+@app.post("/projects/{name}/publish")
+def publish(name: str) -> dict:
+    return _publish(name)
+
+
+@app.get("/public/catalog")
+def public_catalog() -> list:
+    return _load_catalog()
+
+
+PUBLIC_DAILY_QUOTA = int(__import__("os").environ.get("STUDIO_PUBLIC_QUOTA", "3"))
+
+
+@app.post("/public/create")
+def public_create(body: dict) -> dict:
+    """Пользовательский вход платформы: промпт -> проект -> автопрогон ->
+    автопубликация. user_token определяет скоуп и квоту."""
+    import re as _re
+    import threading as _threading
+    import time as _time
+    import uuid as _uuid
+    prompt = str(body.get("prompt", "")).strip()
+    if len(prompt) < 10:
+        return {"ok": False, "error": "опиши игру хотя бы одной фразой"}
+    token = str(body.get("user_token") or _uuid.uuid4().hex)
+
+    reg = studio.load_registry()
+    today = _time.strftime("%Y-%m-%d", _time.gmtime())
+    mine_today = [n for n, pr in reg["projects"].items()
+                  if pr.get("owner") == token
+                  and pr.get("added_at", "").startswith(today)]
+    if len(mine_today) >= PUBLIC_DAILY_QUOTA:
+        return {"ok": False, "error": f"квота: {PUBLIC_DAILY_QUOTA} игры в день; завтра ещё"}
+
+    words = _re.findall(r"[a-zA-Zа-яА-Я0-9]+", prompt.lower())[:3]
+    translit = {"а":"a","б":"b","в":"v","г":"g","д":"d","е":"e","ж":"zh","з":"z",
+                "и":"i","й":"y","к":"k","л":"l","м":"m","н":"n","о":"o","п":"p",
+                "р":"r","с":"s","т":"t","у":"u","ф":"f","х":"h","ц":"c","ч":"ch",
+                "ш":"sh","щ":"sch","ъ":"","ы":"y","ь":"","э":"e","ю":"yu","я":"ya"}
+    import hashlib as _hashlib
+    slug = "-".join("".join(translit.get(ch, ch) for ch in w) for w in words)
+    slug = _re.sub(r"[^a-z0-9-]", "", slug) or "game"
+    # уникальность: хэш полного промпта + суффикс владельца
+    slug = f"{slug}-{_hashlib.md5(prompt.encode()).hexdigest()[:4]}"
+    name = f"g-{token[:4]}-{slug}"[:48]
+    if name in reg["projects"]:
+        return {"ok": False, "error": "такая игра у тебя уже строится/есть"}
+
+    r = create_project({"name": name, "idea": prompt, "scenario": "web_game",
+                        "output": str(Path.home() / "StudioProjects" / "users"
+                                      / token[:12] / slug),
+                        "model": body.get("model") or "sonnet"})
+    if not r.get("ok"):
+        return r
+    reg = studio.load_registry()
+    reg["projects"][name]["owner"] = token
+    reg["projects"][name]["slug"] = slug
+    studio.save_registry(reg)
+
+    llm = __import__("os").environ.get("STUDIO_PUBLIC_LLM", "claude-code")
+    studio.cmd_run(_Args(name=name, llm=llm, model=None, yes=True))
+
+    def autopublish() -> None:      # дождаться done и выложить в каталог
+        deadline = _time.time() + 45 * 60
+        while _time.time() < deadline:
+            st = studio.read_state(Path(reg["projects"][name]["home"]))
+            if st.get("state") == "done":
+                _publish(name)
+                return
+            if st.get("state") in ("failed", "crashed"):
+                return
+            _time.sleep(15)
+    _threading.Thread(target=autopublish, daemon=True).start()
+    return {"ok": True, "user_token": token, "project": name, "slug": slug}
+
+
+@app.get("/public/status/{name}")
+def public_status(name: str, user_token: str = "") -> dict:
+    reg = studio.load_registry()
+    p = reg["projects"].get(name)
+    if not p or p.get("owner") != user_token:
+        return {"ok": False, "error": "not yours"}
+    st = studio.read_state(Path(p["home"]))
+    published = any(c["project"] == name for c in _load_catalog())
+    return {"ok": True, "state": st.get("state"), "slug": p.get("slug"),
+            "published": published}
 
 
 # --- WS aggregator -----------------------------------------------------------
