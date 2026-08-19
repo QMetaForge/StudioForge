@@ -170,6 +170,9 @@ class Bot:
         self.state.setdefault("allowed_chats", [])  # lock: работаем только тут
         self.state.setdefault("hist", {})           # chat_id -> последние реплики
         self.state.setdefault("pending", [])        # принятые, но не отвеченные
+        self.state.setdefault("dm_notified", [])    # кому уже отказали в личке
+        self._rate: "dict[int, list[float]]" = {}   # user_id -> времена запросов
+        self._busy = threading.Semaphore(int(os.environ.get("STUDIO_BOT_MAX_PARALLEL", "3")))
         me = http_json(f"{self.api}/getMe")
         self.username = me["result"]["username"]
         print(f"telegram bot: @{self.username}")
@@ -341,6 +344,15 @@ class Bot:
                     continue
                 chat_type = msg.get("chat", {}).get("type", "private")
                 mention = f"@{self.username}"
+                user_id = msg.get("from", {}).get("id", 0)
+                # личка: один вежливый отказ на пользователя, дальше молчание
+                if chat_type == "private":
+                    if user_id and user_id not in self.state["dm_notified"]:
+                        self.state["dm_notified"].append(user_id)
+                        self._save()
+                        self.send(chat, "Я работаю только в группе MetaForge и "
+                                        "только по упоминанию. В личке не отвечаю.")
+                    continue
                 # строгий режим: только группы, только явное упоминание
                 if chat_type not in ("group", "supergroup") or mention not in text:
                     self._save()
@@ -349,6 +361,14 @@ class Bot:
                     if chat not in self.state["allowed_chats"]:
                         self._save()
                         continue          # чужая группа — молчим
+                    ok = self._rate_ok(user_id)
+                    if ok is None:
+                        continue          # спамит — молча игнорируем
+                    if ok is False:
+                        self.send(chat, f"⏳ Слишком часто (лимит "
+                                        f"{self.RATE_PER_MIN}/мин на человека). "
+                                        f"Подожди минуту.")
+                        continue
                 else:
                     # первая группа, где нас упомянули — привязываемся к ней
                     self.state["allowed_chats"].append(chat)
@@ -371,6 +391,13 @@ class Bot:
             self.state["pending"].append(entry)
             self._save()
             self.react_seen(chat, message_id)     # 👀 = принял
+        # 1b) потолок одновременных обработок: не даём завалить LLM-сессиями
+        if not self._busy.acquire(blocking=False):
+            self.send(chat, "⏳ Занят другими запросами, повтори через минуту.")
+            self.state["pending"] = [x for x in self.state["pending"]
+                                     if x["id"] != entry["id"]]
+            self._save()
+            return
         # 2) «печатает…» пока думаем (каждые ~4с, телеграм гасит через 5)
         stop = threading.Event()
         def typer():
@@ -403,11 +430,27 @@ class Bot:
             self.send(chat, f"⚠️ {e}")
         finally:
             stop.set()
+            self._busy.release()
             self.state["pending"] = [x for x in self.state["pending"]
                                      if x["id"] != entry["id"]]
             self._save()
 
     RECOVER_MAX_S = int(os.environ.get("STUDIO_BOT_RECOVER_MIN", "30")) * 60
+    RATE_PER_MIN = int(os.environ.get("STUDIO_BOT_RATE_PER_MIN", "6"))
+
+    def _rate_ok(self, user_id: int) -> "bool | None":
+        """True — можно; False — превышение (уведомить); None — уже уведомляли,
+        молча игнорировать до конца окна."""
+        now = time.time()
+        times = self._rate.setdefault(user_id, [])
+        times[:] = [t for t in times if now - t < 60]
+        if len(times) < self.RATE_PER_MIN:
+            times.append(now)
+            return True
+        if len(times) == self.RATE_PER_MIN:      # первое превышение в окне
+            times.append(now)
+            return False
+        return None
 
     def recover_pending(self) -> None:
         """После рестарта: свежие неотвеченные — дообработать, старые —
