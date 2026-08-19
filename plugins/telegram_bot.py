@@ -275,7 +275,24 @@ class Bot:
                 pass
             time.sleep(20)
 
+    def register_plugin(self) -> None:
+        while True:
+            try:
+                http_json(f"{self.studio.base}/plugins/register", {
+                    "name": "telegram",
+                    "kind": "chat-interface",
+                    "description": "Групповой Telegram-чат: свободный язык (роутер "
+                                   "намерений), файлы-вложения, push о гейтах и "
+                                   "завершении фоновых задач, восстановление после рестарта",
+                    "commands": ["/projects", "/gates", "/approve", "/reject", "/run",
+                                  "/report", "/research", "/strategy", "/ask", "/help"],
+                })
+            except Exception:
+                pass
+            time.sleep(60)
+
     def loop(self) -> None:
+        threading.Thread(target=self.register_plugin, daemon=True).start()
         self.recover_pending()
         threading.Thread(target=self.gate_watcher, daemon=True).start()
         threading.Thread(target=self.status_watcher, daemon=True).start()

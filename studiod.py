@@ -312,6 +312,49 @@ Answer with ONLY a JSON object:
 
 
 
+# --- Capability Registry: система описывает себя сама -----------------------
+
+PLUGINS: "dict[str, dict]" = {}   # name -> {kind, description, commands, ts}
+
+
+@app.post("/plugins/register")
+def register_plugin(body: dict) -> dict:
+    """Плагины (телеграм-бот и т.п.) регистрируются и шлют heartbeat."""
+    import time as _time
+    name = str(body.get("name", "")).strip()
+    if not name:
+        return {"ok": False, "error": "нужно name"}
+    PLUGINS[name] = {"kind": body.get("kind", "plugin"),
+                     "description": body.get("description", ""),
+                     "commands": body.get("commands", []),
+                     "ts": _time.time()}
+    return {"ok": True}
+
+
+@app.get("/capabilities")
+def capabilities() -> dict:
+    """Живой реестр возможностей: сценарии, плагины, backend'ы, портфель."""
+    import shutil as _shutil
+    import time as _time
+    alive_plugins = [{"name": n, **{k: v for k, v in p.items() if k != "ts"}}
+                     for n, p in PLUGINS.items() if _time.time() - p["ts"] < 180]
+    essence = Path(__file__).parent / "docs" / "essence.md"
+    return {
+        "essence": essence.read_text() if essence.exists() else "",
+        "scenarios": scenarios(),
+        "plugins": alive_plugins,
+        "backends": {
+            "claude_subscription_cli": bool(_shutil.which("claude")),
+            "codex_cli": bool(_shutil.which("codex")),
+            "api_token": bool(__import__("os").environ.get("ANTHROPIC_API_KEY")),
+        },
+        "models": ["fable", "opus", "sonnet", "haiku"],
+        "chat_intents": ["ask", "research", "strategy", "status", "create",
+                          "portfolio", "file", "smalltalk"],
+        "projects": [{"name": c["name"], "state": c["state"]} for c in _catalog()],
+    }
+
+
 CAPABILITIES_RU = """🏭 Я — ассистент студии MetaForge. Говорите обычным языком (с @упоминанием):
 • «создай проект: <идея>» — заведу проект, могу сразу запустить исследование
 • «исследуй рынок / найди ЦА для X» — стратег с веб-поиском, отчёт пришлю сюда
@@ -338,9 +381,27 @@ def chat(body: dict) -> dict:
     message = str(body.get("message", "")).strip()
     if not message:
         return {"ok": False, "error": "пустое сообщение"}
-    if _is_capability_question(message):         # мгновенно, без LLM
-        return {"ok": True, "reply": CAPABILITIES_RU,
-                "project": body.get("default_project")}
+    if _is_capability_question(message):
+        # консьерж отвечает по ЖИВОМУ реестру возможностей, не по хардкоду
+        try:
+            if body.get("llm") == "stub":
+                raise RuntimeError("stub mode")
+            from engine.llm import ClaudeCodeLLM
+            concierge = ClaudeCodeLLM(model="claude-haiku-4-5")
+            reply = concierge.complete(
+                "Ты — консьерж ИИ-студии MetaForge. Ниже манифест системы и "
+                "живой реестр её возможностей (сценарии, подключённые плагины, "
+                "backend'ы, проекты). Ответь на вопрос пользователя на ЕГО языке, "
+                "коротко и практично: что система реально умеет ПРЯМО СЕЙЧАС, "
+                "с примерами фраз, которыми это вызывается в чате. Не упоминай "
+                "внутренние названия интентов/эндпоинтов.\n\n"
+                + json.dumps(capabilities(), ensure_ascii=False),
+                f"Вопрос: {message}")
+            return {"ok": True, "reply": reply[:3800],
+                    "project": body.get("default_project")}
+        except Exception:
+            return {"ok": True, "reply": CAPABILITIES_RU,      # fallback
+                    "project": body.get("default_project")}
     default_project = body.get("default_project")
     history = body.get("history") or []          # последние реплики чата
     stub = body.get("llm") == "stub"
